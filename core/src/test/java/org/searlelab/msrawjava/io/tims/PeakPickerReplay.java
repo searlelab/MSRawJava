@@ -32,6 +32,7 @@ import org.searlelab.msrawjava.model.Range;
 public class PeakPickerReplay {
 	static final Path RESOURCES=Path.of("src/test/resources/spectra");
 
+	// Freeze legacy input selection (MS1 >=3, MS2 >1) for historical golden digests.
 	static Map<String, PeakPickerFixture> fixtures() throws Exception {
 		Map<String, PeakPickerFixture> fixtures=new LinkedHashMap<>();
 		ArrayList<PeakWithIMS> csv=new ArrayList<>();
@@ -145,6 +146,7 @@ public class PeakPickerReplay {
 		return out.toString();
 	}
 
+	// Preserve the original >1 MS2 input selection for the rebuilt-spectrum golden digest.
 	static String rebuiltDigest() throws Exception {
 		MessageDigest digest=MessageDigest.getInstance("SHA-256");
 		try (DataOutputStream out=new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {

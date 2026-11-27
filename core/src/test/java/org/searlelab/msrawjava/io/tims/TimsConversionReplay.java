@@ -36,6 +36,7 @@ public class TimsConversionReplay {
 		long started=System.nanoTime();
 		try (ProcessingThreadPool pool=new ProcessingThreadPool(2, 8)) {
 			boolean demux=source.toString().toLowerCase(Locale.ROOT).endsWith(".dia");
+			// Freeze legacy 3/1 thresholds for historical bitwise conversion comparisons.
 			ConversionParameters.Builder builder=ConversionParameters.builder().outType(OutputType.EncyclopeDIA).minimumMS1Intensity(3).minimumMS2Intensity(1);
 			if (demux) builder.demultiplex(true);
 			ConversionParameters parameters=builder.build();

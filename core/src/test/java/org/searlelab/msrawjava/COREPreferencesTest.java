@@ -4,18 +4,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HashMap;
+import java.util.Map;
+import java.util.prefs.Preferences;
+
 import org.junit.jupiter.api.Test;
 
 class COREPreferencesTest {
 
 	@Test
-	void setGetAndReset_roundTripsValues() {
+	void setGetAndReset_roundTripsValues() throws Exception {
+		Preferences prefs=Preferences.userNodeForPackage(COREPreferences.class);
+		Map<String, String> original=new HashMap<>();
+		for (String key : new String[] {"core.verboseLogging", "core.demuxTolerancePpm", "core.minMs1Intensity", "core.minMs2Intensity",
+				"core.processingThreads", "core.askProcessingOnStartup", "core.timsIntensityDefaults5And25Migrated"}) {
+			original.put(key, prefs.get(key, null));
+		}
 		boolean originalVerbose=COREPreferences.isVerboseCoreLogging();
-		double originalDemux=COREPreferences.getDemuxTolerancePpm();
-		float originalMs1=COREPreferences.getMinimumMS1Intensity();
-		float originalMs2=COREPreferences.getMinimumMS2Intensity();
-		Integer originalThreads=COREPreferences.getProcessingThreadLimit();
-		boolean originalAsk=COREPreferences.isAskProcessingOnStartup();
 
 		try {
 			COREPreferences.setVerboseCoreLogging(false);
@@ -42,17 +47,21 @@ class COREPreferencesTest {
 
 			COREPreferences.resetAll();
 			assertEquals(10.0, COREPreferences.getDemuxTolerancePpm(), 1e-9);
-			assertEquals(3.0f, COREPreferences.getMinimumMS1Intensity(), 1e-6f);
-			assertEquals(1.0f, COREPreferences.getMinimumMS2Intensity(), 1e-6f);
+			assertEquals(5.0f, COREPreferences.getMinimumMS1Intensity(), 1e-6f);
+			assertEquals(25.0f, COREPreferences.getMinimumMS2Intensity(), 1e-6f);
 			assertEquals(null, COREPreferences.getProcessingThreadLimit());
 			assertTrue(COREPreferences.isAskProcessingOnStartup());
+			COREPreferences.setMinimumMS1Intensity(3f);
+			COREPreferences.setMinimumMS2Intensity(1f);
+			assertEquals(3f, COREPreferences.getMinimumMS1Intensity());
+			assertEquals(1f, COREPreferences.getMinimumMS2Intensity());
 		} finally {
-			COREPreferences.setDemuxTolerancePpm(originalDemux);
-			COREPreferences.setMinimumMS1Intensity(originalMs1);
-			COREPreferences.setMinimumMS2Intensity(originalMs2);
-			COREPreferences.setProcessingThreadLimit(originalThreads);
-			COREPreferences.setAskProcessingOnStartup(originalAsk);
 			COREPreferences.setVerboseCoreLogging(originalVerbose);
+			// Restore raw keys, including absence and migration state, rather than resolved defaults.
+			for (Map.Entry<String, String> entry : original.entrySet()) {
+				if (entry.getValue()==null) prefs.remove(entry.getKey());
+				else prefs.put(entry.getKey(), entry.getValue());
+			}
 		}
 	}
 }

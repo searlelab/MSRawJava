@@ -2,6 +2,7 @@ package org.searlelab.msrawjava;
 
 import java.util.prefs.Preferences;
 
+import org.searlelab.msrawjava.io.ConversionOptionsBuilder;
 import org.searlelab.msrawjava.logging.Logger;
 
 /**
@@ -13,6 +14,7 @@ public final class COREPreferences {
 	private static final String PREF_DEMUX_TOLERANCE_PPM="core.demuxTolerancePpm";
 	private static final String PREF_MIN_MS1_INTENSITY="core.minMs1Intensity";
 	private static final String PREF_MIN_MS2_INTENSITY="core.minMs2Intensity";
+	private static final String PREF_TIMS_INTENSITY_DEFAULTS_MIGRATED="core.timsIntensityDefaults5And25Migrated";
 	private static final String PREF_PROCESSING_THREADS="core.processingThreads";
 	private static final String PREF_ASK_PROCESSING_ON_STARTUP="core.askProcessingOnStartup";
 
@@ -44,23 +46,27 @@ public final class COREPreferences {
 	}
 
 	public static float getMinimumMS1Intensity() {
-		float value=PREFS.getFloat(PREF_MIN_MS1_INTENSITY, 3.0f);
+		migrateTimsIntensityDefaults(PREFS);
+		float value=PREFS.getFloat(PREF_MIN_MS1_INTENSITY, ConversionOptionsBuilder.DEFAULT_MINIMUM_MS1_INTENSITY);
 		logRead(PREF_MIN_MS1_INTENSITY, value);
 		return value;
 	}
 
 	public static void setMinimumMS1Intensity(float value) {
+		migrateTimsIntensityDefaults(PREFS);
 		PREFS.putFloat(PREF_MIN_MS1_INTENSITY, value);
 		logWrite(PREF_MIN_MS1_INTENSITY, value);
 	}
 
 	public static float getMinimumMS2Intensity() {
-		float value=PREFS.getFloat(PREF_MIN_MS2_INTENSITY, 1.0f);
+		migrateTimsIntensityDefaults(PREFS);
+		float value=PREFS.getFloat(PREF_MIN_MS2_INTENSITY, ConversionOptionsBuilder.DEFAULT_MINIMUM_MS2_INTENSITY);
 		logRead(PREF_MIN_MS2_INTENSITY, value);
 		return value;
 	}
 
 	public static void setMinimumMS2Intensity(float value) {
+		migrateTimsIntensityDefaults(PREFS);
 		PREFS.putFloat(PREF_MIN_MS2_INTENSITY, value);
 		logWrite(PREF_MIN_MS2_INTENSITY, value);
 	}
@@ -94,7 +100,19 @@ public final class COREPreferences {
 		logWrite(PREF_ASK_PROCESSING_ON_STARTUP, enabled);
 	}
 
+	/** Upgrade only a fully stored legacy pair; later explicit 3/1 choices remain valid. */
+	static synchronized void migrateTimsIntensityDefaults(Preferences prefs) {
+		if (prefs.getBoolean(PREF_TIMS_INTENSITY_DEFAULTS_MIGRATED, false)) return;
+		if (prefs.getFloat(PREF_MIN_MS1_INTENSITY, Float.NaN)==3.0f&&prefs.getFloat(PREF_MIN_MS2_INTENSITY, Float.NaN)==1.0f) {
+			prefs.putFloat(PREF_MIN_MS1_INTENSITY, ConversionOptionsBuilder.DEFAULT_MINIMUM_MS1_INTENSITY);
+			prefs.putFloat(PREF_MIN_MS2_INTENSITY, ConversionOptionsBuilder.DEFAULT_MINIMUM_MS2_INTENSITY);
+		}
+		prefs.putBoolean(PREF_TIMS_INTENSITY_DEFAULTS_MIGRATED, true);
+	}
+
 	public static void resetAll() {
+		// Keep migration completion so subsequent explicit legacy values are preserved.
+		migrateTimsIntensityDefaults(PREFS);
 		PREFS.remove(PREF_DEMUX_TOLERANCE_PPM);
 		logWrite(PREF_DEMUX_TOLERANCE_PPM, null);
 		PREFS.remove(PREF_MIN_MS1_INTENSITY);

@@ -12,6 +12,7 @@ import org.searlelab.msrawjava.algorithms.demux.DemuxConfig;
 import org.searlelab.msrawjava.algorithms.demux.DemuxConfig.InterpolationMethod;
 import org.searlelab.msrawjava.io.ConversionParameters;
 import org.searlelab.msrawjava.io.ConversionOptions;
+import org.searlelab.msrawjava.io.ConversionOptionsBuilder;
 import org.searlelab.msrawjava.io.ConversionRequest;
 import org.searlelab.msrawjava.io.ConversionResult;
 import org.searlelab.msrawjava.io.ConversionStatus;
@@ -168,15 +169,15 @@ public class Main {
 		@Option(names="--log-file", paramLabel="FILE", description="Write logs to a file (overwrites on each run).")
 		private Path logFilePath;
 
-		private float minimumMS1Intensity=3.0f;
-		private float minimumMS2Intensity=1.0f;
+		private float minimumMS1Intensity=ConversionOptionsBuilder.DEFAULT_MINIMUM_MS1_INTENSITY;
+		private float minimumMS2Intensity=ConversionOptionsBuilder.DEFAULT_MINIMUM_MS2_INTENSITY;
 
-		@Option(names="--min-ms1", defaultValue="3.0", description="Minimum MS1 intensity threshold for timsTOF.")
+		@Option(names="--min-ms1", defaultValue=""+ConversionOptionsBuilder.DEFAULT_MINIMUM_MS1_INTENSITY, description="Minimum MS1 intensity threshold for timsTOF (default: ${DEFAULT-VALUE}).")
 		private void setMinimumMS1Intensity(float value) {
 			minimumMS1Intensity=validateIntensity(value, "--min-ms1");
 		}
 
-		@Option(names="--min-ms2", defaultValue="1.0", description="Minimum MS2 intensity threshold for timsTOF.")
+		@Option(names="--min-ms2", defaultValue=""+ConversionOptionsBuilder.DEFAULT_MINIMUM_MS2_INTENSITY, description="Minimum MS2 intensity threshold for timsTOF (default: ${DEFAULT-VALUE}).")
 		private void setMinimumMS2Intensity(float value) {
 			minimumMS2Intensity=validateIntensity(value, "--min-ms2");
 		}

@@ -78,6 +78,7 @@ class TimsReaderTest {
 
 		ArrayList<PeakWithIMS> peaks=new ArrayList<PeakWithIMS>();
 
+		// Explicit historical reader/peak-picker probe, not a conversion default.
 		float msmsIntensityThreshold=1.0f;
 		for (int i=0; i<triplet.x.length; i++) {
 			if (triplet.y[i]>msmsIntensityThreshold) {

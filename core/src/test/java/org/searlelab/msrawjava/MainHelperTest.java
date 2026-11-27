@@ -15,8 +15,8 @@ class MainHelperTest {
 	void conversionOptionsExposeLibraryDefaults() {
 		ConversionOptions options=ConversionOptions.builder().outputType(OutputType.mgf).build();
 		assertEquals(OutputType.mgf, options.getOutputType());
-		assertEquals(3.0f, options.getMinimumMS1Intensity());
-		assertEquals(1.0f, options.getMinimumMS2Intensity());
+		assertEquals(5.0f, options.getMinimumMS1Intensity());
+		assertEquals(25.0f, options.getMinimumMS2Intensity());
 	}
 
 	@Test

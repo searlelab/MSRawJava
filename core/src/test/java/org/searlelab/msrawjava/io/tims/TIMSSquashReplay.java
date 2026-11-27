@@ -120,6 +120,7 @@ public class TIMSSquashReplay {
 						String id=identity(level, scan);
 						if (!expected.contains(id)||!seen.add(id)) throw new AssertionError("Unexpected/duplicate spectrum "+id);
 						ArrayList<PeakWithIMS> input=new ArrayList<>();
+						// Freeze the historical validation thresholds from docs/uu-squash-across-ims.md.
 						float threshold=level==1?3f:1f;
 						double[] masses=scan.getMassArray();
 						float[] intensities=scan.getIntensityArray(), ims=scan.getIonMobilityArray().orElseThrow();

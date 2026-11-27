@@ -83,6 +83,7 @@ public class TIMSPeakpickerTest {
 			double mz=Double.parseDouble(parts[0]);
 			float ims=Float.parseFloat(parts[1]);
 			float intensity=Float.parseFloat(parts[2]);
+			// Fixed CSV fixture selection, independent of current conversion defaults.
 			if (intensity<3.0f) continue;
 			peaks.add(new PeakWithIMS(mz, intensity, ims));
 		}

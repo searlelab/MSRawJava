@@ -22,6 +22,7 @@ import javax.swing.JTabbedPane;
 import javax.swing.JTextField;
 
 import org.searlelab.msrawjava.COREPreferences;
+import org.searlelab.msrawjava.io.ConversionOptionsBuilder;
 import org.searlelab.msrawjava.threading.ProcessingThreadPool;
 
 /**
@@ -138,8 +139,8 @@ public class PreferencesDialog extends JDialog {
 		gbc.anchor=GridBagConstraints.WEST;
 
 		String demuxTip="Set the demultiplexing mass tolerance in ppm.";
-		String minMs1Tip="Set the minimum MS1 intensity threshold.";
-		String minMs2Tip="Set the minimum MS2 intensity threshold.";
+		String minMs1Tip="Set the minimum timsTOF MS1 intensity threshold (default: "+ConversionOptionsBuilder.DEFAULT_MINIMUM_MS1_INTENSITY+").";
+		String minMs2Tip="Set the minimum timsTOF MS2 intensity threshold (default: "+ConversionOptionsBuilder.DEFAULT_MINIMUM_MS2_INTENSITY+").";
 		demuxToleranceField.setText(Double.toString(COREPreferences.getDemuxTolerancePpm()));
 		demuxToleranceField.setToolTipText(demuxTip);
 		minMs1Field.setText(Float.toString(COREPreferences.getMinimumMS1Intensity()));

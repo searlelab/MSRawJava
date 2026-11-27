@@ -11,9 +11,14 @@ import org.searlelab.msrawjava.model.PPMMassTolerance;
 /** Builds per-conversion options without accepting batch or CLI concerns. */
 @API(status = API.Status.STABLE, since = "v26.7.31")
 public final class ConversionOptionsBuilder {
+	/** Default minimum timsTOF MS1 intensity before peak picking. */
+	public static final float DEFAULT_MINIMUM_MS1_INTENSITY=5.0f;
+	/** Default minimum timsTOF MS2 intensity before peak picking. */
+	public static final float DEFAULT_MINIMUM_MS2_INTENSITY=25.0f;
+
 	private OutputType outputType=OutputType.EncyclopeDIA;
-	private float minimumMS1Intensity=3.0f;
-	private float minimumMS2Intensity=1.0f;
+	private float minimumMS1Intensity=DEFAULT_MINIMUM_MS1_INTENSITY;
+	private float minimumMS2Intensity=DEFAULT_MINIMUM_MS2_INTENSITY;
 	private Optional<Boolean> demultiplex=Optional.empty();
 	private Optional<Double> precursorMarginSize=Optional.empty();
 	private MassTolerance demuxTolerance=new PPMMassTolerance(10.0);

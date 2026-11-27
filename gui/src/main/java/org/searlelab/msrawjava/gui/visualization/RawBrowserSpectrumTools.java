@@ -2,13 +2,14 @@ package org.searlelab.msrawjava.gui.visualization;
 
 import java.util.ArrayList;
 
+import org.searlelab.msrawjava.io.ConversionOptionsBuilder;
 import org.searlelab.msrawjava.io.tims.TIMSPeakPicker;
 import org.searlelab.msrawjava.model.AcquiredSpectrum;
 import org.searlelab.msrawjava.model.PeakWithIMS;
 
 final class RawBrowserSpectrumTools {
-	private static final float MINIMUM_MS1_INTENSITY=3.0f;
-	private static final float MINIMUM_MS2_INTENSITY=1.0f;
+	private static final float MINIMUM_MS1_INTENSITY=ConversionOptionsBuilder.DEFAULT_MINIMUM_MS1_INTENSITY;
+	private static final float MINIMUM_MS2_INTENSITY=ConversionOptionsBuilder.DEFAULT_MINIMUM_MS2_INTENSITY;
 
 	private RawBrowserSpectrumTools() {
 	}

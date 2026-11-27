@@ -161,8 +161,8 @@ public class ConversionParameters {
 		private ArrayList<File> fileList=new ArrayList<>();
 		private OutputType outType=OutputType.EncyclopeDIA;
 		private Path outputDirPath=null;
-		private float minimumMS1Intensity=3.0f;
-		private float minimumMS2Intensity=1.0f;
+		private float minimumMS1Intensity=ConversionOptionsBuilder.DEFAULT_MINIMUM_MS1_INTENSITY;
+		private float minimumMS2Intensity=ConversionOptionsBuilder.DEFAULT_MINIMUM_MS2_INTENSITY;
 		private Optional<Boolean> demultiplex=Optional.empty();
 		private Optional<Double> precursorMarginSize=Optional.empty();
 		private MassTolerance demuxTolerance=new PPMMassTolerance(10.0);

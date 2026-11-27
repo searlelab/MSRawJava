@@ -23,6 +23,29 @@ import picocli.CommandLine;
 class MainCliArgumentsTest {
 
 	@Test
+	void intensityDefaultsAndExplicitOverrides() {
+		Main.CliArguments unparsed=new Main.CliArguments();
+		assertEquals(5f, unparsed.toParameters().getMinimumMS1Intensity());
+		assertEquals(25f, unparsed.toParameters().getMinimumMS2Intensity());
+		String[][] arguments= {{}, {"--min-ms1", "3"}, {"--min-ms2", "1"}, {"--min-ms1", "3", "--min-ms2", "1"},
+				{"--min-ms1", "0", "--min-ms2", "0"}};
+		float[][] expected= {{5f, 25f}, {3f, 25f}, {5f, 1f}, {3f, 1f}, {0f, 0f}};
+		for (int i=0; i<arguments.length; i++) {
+			Main.CliArguments args=new Main.CliArguments();
+			new CommandLine(args).parseArgs(arguments[i]);
+			assertEquals(expected[i][0], args.toParameters().getMinimumMS1Intensity());
+			assertEquals(expected[i][1], args.toParameters().getMinimumMS2Intensity());
+		}
+	}
+
+	@Test
+	void helpDisplaysTimsIntensityDefaults() {
+		String help=new CommandLine(new Main.CliArguments()).getUsageMessage(CommandLine.Help.Ansi.OFF).replaceAll("\\s+", " ");
+		assertTrue(help.contains("timsTOF (default: 5.0)"), help);
+		assertTrue(help.contains("timsTOF (default: 25.0)"), help);
+	}
+
+	@Test
 	void toParameters_mapsCommandLineOptions(@TempDir Path tempDir) throws Exception {
 		Main.CliArguments args=new Main.CliArguments();
 		Path outputDir=tempDir.resolve("out");

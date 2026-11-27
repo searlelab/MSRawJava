@@ -60,8 +60,8 @@ class ConversionParametersTest {
 	void builderDefaults_areStable_andToStringIncludesKeyFields() {
 		ConversionParameters params=ConversionParameters.builder().build();
 		assertEquals(OutputType.EncyclopeDIA, params.getOutType());
-		assertEquals(3.0f, params.getMinimumMS1Intensity());
-		assertEquals(1.0f, params.getMinimumMS2Intensity());
+		assertEquals(5.0f, params.getMinimumMS1Intensity());
+		assertEquals(25.0f, params.getMinimumMS2Intensity());
 		assertTrue(params.getDemultiplex().isEmpty());
 		assertFalse(params.isBatch());
 		assertFalse(params.isSilent());
@@ -72,8 +72,8 @@ class ConversionParametersTest {
 
 		String text=params.toString();
 		assertTrue(text.contains("outType=EncyclopeDIA"));
-		assertTrue(text.contains("minMS1=3.0"));
-		assertTrue(text.contains("minMS2=1.0"));
+		assertTrue(text.contains("minMS1=5.0"));
+		assertTrue(text.contains("minMS2=25.0"));
 		assertTrue(text.contains("discoverDIAFiles=false"));
 		assertTrue(text.contains("outputFilePathOverride=null"));
 	}

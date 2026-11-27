@@ -283,8 +283,10 @@ The **Processing** tab controls processing thread limits and verbose core loggin
 The **Conversion** tab controls defaults used by queued GUI conversions:
 
 - Demultiplexing tolerance in ppm.
-- Minimum MS1 intensity for timsTOF extraction.
-- Minimum MS2 intensity for timsTOF extraction.
+- Minimum MS1 intensity for timsTOF extraction (default 5.0).
+- Minimum MS2 intensity for timsTOF extraction (default 25.0).
+
+On upgrade, an existing saved pair of MS1=3.0 and MS2=1.0 is updated once to 5.0 and 25.0. Other saved combinations are preserved; missing settings use the new defaults. You can save any supported thresholds, including 3.0 and 1.0, after this migration. Explicit CLI and Java API values are preserved. These conversion preferences do not override the raw visualizer's fixed 5.0/25.0 peak-picking thresholds.
 
 The **GUI** tab controls the last directory, look and feel, and saved layout resets. You can reset window positions, split pane dimensions, or table parameters if the interface layout becomes inconvenient.
 
@@ -655,11 +657,11 @@ The CLI avoids overwriting same-format `.dia` and `mzML` inputs in the same dire
 
 ### Intensity Thresholds
 
-The timsTOF path uses minimum intensity thresholds:
+The timsTOF path uses these default minimum intensity thresholds before peak picking:
 
 ```bash
---min-ms1 3.0
---min-ms2 1.0
+--min-ms1 5.0
+--min-ms2 25.0
 ```
 
 Raise these values to reduce low-intensity peaks in Bruker-derived output. The defaults are appropriate for typical use unless you have a specific downstream reason to change them.
@@ -712,8 +714,8 @@ java -jar MSRawJava.jar --no-ansi -f dia /data/raw
 -f, --format [fmt]        Output format: dia|mgf|mzml
 -o, --output [path]       Output directory
 --log-file [path]         Write log output to a file
---min-ms1 [#]             Minimum MS1 intensity threshold for timsTOF
---min-ms2 [#]             Minimum MS2 intensity threshold for timsTOF
+--min-ms1 [#]             Minimum MS1 intensity threshold for timsTOF (default 5.0)
+--min-ms2 [#]             Minimum MS2 intensity threshold for timsTOF (default 25.0)
 --demux [true|false]      Set staggered-window demultiplexing, default auto
 --precursorMarginSize [#] Trim this many m/z from each side of MS2 isolation windows, default auto
 --demux-k [#]             Local approximation size for demux, 7-9
