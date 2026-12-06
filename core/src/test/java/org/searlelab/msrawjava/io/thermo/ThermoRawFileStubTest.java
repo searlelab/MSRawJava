@@ -289,7 +289,7 @@ class ThermoRawFileStubTest {
 	}
 
 	@Test
-	void closeSkipsRpcWhenThreadAlreadyInterrupted() throws Exception {
+	void closeSendsRpcAndRestoresInterruptAfterCancellation() throws Exception {
 		FakeManagedChannel channel=new FakeManagedChannel(false);
 		ThermoRawServiceGrpc.ThermoRawServiceBlockingStub stub=newBlockingStub(channel);
 
@@ -302,12 +302,14 @@ class ThermoRawFileStubTest {
 		try {
 			Thread.currentThread().interrupt();
 			rawFile.close();
+			assertTrue(Thread.currentThread().isInterrupted());
 		} finally {
 			Thread.interrupted();
 		}
 
 		assertTrue(channel.shutdownCalled);
-		assertEquals(0, channel.delegate.closeCalls);
+		assertEquals(1, channel.delegate.closeCalls);
+		assertFalse(channel.delegate.closeCalledWithInterrupt);
 	}
 
 	@Test
@@ -474,6 +476,7 @@ class ThermoRawFileStubTest {
 
 	private static final class FakeChannel extends Channel {
 		private int closeCalls;
+		private boolean closeCalledWithInterrupt;
 		private int metadataCalls;
 		private int rangesCalls;
 		private int structureCalls;
@@ -489,6 +492,7 @@ class ThermoRawFileStubTest {
 			}
 			if (name.endsWith("/Close")) {
 				closeCalls++;
+				closeCalledWithInterrupt=Thread.currentThread().isInterrupted();
 				if (!closeStatus.isOk()) {
 					return FakeClientCall.failed(closeStatus);
 				}

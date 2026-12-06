@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import org.searlelab.msrawjava.io.utils.ResourceTreeExtractor;
@@ -23,8 +24,8 @@ import org.searlelab.msrawjava.logging.Logger;
  * GrpcServerLauncher prepares and supervises the self-contained Thermo gRPC server used by the Java client: it extracts
  * the published server bundle from resources into a temporary work directory, selects a free TCP port, starts the child
  * process, blocks until the port is reachable, exposes the chosen port to callers, and on close tears down the process
- * and deletes the extracted files. The class infers a runtime identifier from the host OS, keeps launch state per-JVM
- * instance, and serves as the package-level mechanism behind ThermoServerPool.
+ * and deletes the extracted files. Preparation and startup are separate so the pool can own the launcher before
+ * the process is started.
  */
 final class GrpcServerLauncher implements AutoCloseable {
 	private static final String OS_LINUX="linux";
@@ -33,8 +34,10 @@ final class GrpcServerLauncher implements AutoCloseable {
 	static final String ENV_PROCESSING_THREADS="MSRAW_THERMO_THREADS";
 	private static final String COMMON_RAWFILEREADER_RESOURCE="/msraw/thermo/bin/common/ThermoFisher.CommonCore.RawFileReader.dll";
 	private final int port;
-	private final Process proc;
+	private final ProcessBuilder builder;
 	private final Path workDir; // temp dir holding extracted publish tree
+	private Process proc;
+	private boolean closed;
 
 	static int pickFreePort() throws IOException {
 		try (ServerSocket ss=new ServerSocket(0)) {
@@ -74,20 +77,21 @@ final class GrpcServerLauncher implements AutoCloseable {
 		return os.contains(OS_WIN)?OS_WIN:(os.contains("mac")||os.contains("darwin"))?OS_OSX:OS_LINUX;
 	}
 
-	GrpcServerLauncher() throws IOException, InterruptedException {
-		this(pickFreePort(), null);
-	}
-
-	GrpcServerLauncher(int port) throws IOException, InterruptedException {
-		this(port, null);
-	}
-
-	GrpcServerLauncher(int port, Integer processingThreads) throws IOException, InterruptedException {
+	GrpcServerLauncher(int port, Integer processingThreads) throws IOException {
 		this.port=port;
+		this.workDir=Files.createTempDirectory("msraw-thermo-");
+		boolean prepared=false;
+		try {
+			this.builder=prepare(processingThreads);
+			prepared=true;
+		} finally {
+			if (!prepared) deleteWorkDir();
+		}
+	}
 
+	private ProcessBuilder prepare(Integer processingThreads) throws IOException {
 		// 1) Extract entire published folder from resources into a fresh temp dir
 		String rid=rid();
-		this.workDir=Files.createTempDirectory("msraw-thermo-");
 
 		// Extract everything including runtimes/
 		// 1.1) extract common managed DLLs
@@ -124,11 +128,14 @@ final class GrpcServerLauncher implements AutoCloseable {
 			pb.redirectOutput(ProcessBuilder.Redirect.PIPE);
 			pb.redirectError(ProcessBuilder.Redirect.PIPE);
 		}
+		return pb;
+	}
 
+	void start() throws IOException {
 		Logger.logLine("Thermo server: starting process...");
 		long t2=System.nanoTime();
-		this.proc=pb.start();
-		if (!suppressChildLogs) {
+		Process proc=startProcess();
+		if (builder.redirectOutput()==ProcessBuilder.Redirect.PIPE) {
 			startStreamPump("thermo-server-stdout", proc.getInputStream(), System.out);
 			startStreamPump("thermo-server-stderr", proc.getErrorStream(), System.err);
 		}
@@ -158,6 +165,12 @@ final class GrpcServerLauncher implements AutoCloseable {
 			}
 		}
 		Logger.logLine(String.format(Locale.ROOT, "Thermo server: port "+port+" ready in %.2f s", (System.nanoTime()-start)/1_000_000_000.0));
+	}
+
+	private synchronized Process startProcess() throws IOException {
+		if (closed) throw new IOException("Thermo server startup cancelled");
+		proc=builder.start();
+		return proc;
 	}
 
 	static String threadLimitEnvironmentValue(Integer processingThreads) {
@@ -200,6 +213,7 @@ final class GrpcServerLauncher implements AutoCloseable {
 		this.port=port;
 		this.proc=proc;
 		this.workDir=workDir;
+		this.builder=null;
 	}
 
 	int port() {
@@ -207,12 +221,49 @@ final class GrpcServerLauncher implements AutoCloseable {
 	}
 
 	@Override
-	public void close() {
+	public synchronized void close() {
+		if (closed) return;
+		closed=true;
+		boolean interruptedAtEntry=Thread.interrupted();
 		try {
-			if (proc!=null) proc.destroy();
+			if (proc!=null&&proc.isAlive()) {
+				proc.destroy();
+				if (!waitForExit()) {
+					proc.destroyForcibly();
+					waitForExit();
+				}
+			}
 		} catch (Exception ignored) {
 			Logger.errorException(ignored);
+		} finally {
+			try {
+				deleteWorkDir();
+			} finally {
+				if (interruptedAtEntry) Thread.currentThread().interrupt();
+			}
 		}
+	}
+
+	private boolean waitForExit() {
+		long remaining=TimeUnit.SECONDS.toNanos(1);
+		long deadline=System.nanoTime()+remaining;
+		boolean interrupted=Thread.interrupted();
+		try {
+			while (remaining>0) {
+				try {
+					return proc.waitFor(remaining, TimeUnit.NANOSECONDS);
+				} catch (InterruptedException e) {
+					interrupted=true;
+					remaining=deadline-System.nanoTime();
+				}
+			}
+			return !proc.isAlive();
+		} finally {
+			if (interrupted) Thread.currentThread().interrupt();
+		}
+	}
+
+	private void deleteWorkDir() {
 		// Clean up temp directory tree
 		if (workDir!=null) {
 			try (Stream<Path> walk=Files.walk(workDir)) {

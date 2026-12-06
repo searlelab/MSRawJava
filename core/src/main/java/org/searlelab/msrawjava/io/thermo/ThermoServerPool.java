@@ -3,8 +3,8 @@ package org.searlelab.msrawjava.io.thermo;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.OptionalInt;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,41 +31,89 @@ public final class ThermoServerPool {
 
 	// One shared future for the singleton launcher
 	private static volatile CompletableFuture<GrpcServerLauncher> launcherFuture;
+	private static GrpcServerLauncher activeLauncher;
+	private static boolean shutdownHookRegistered;
+	private static boolean jvmShuttingDown;
 	private static volatile Integer processingThreadLimit=null;
+
+	@FunctionalInterface
+	interface LauncherFactory {
+		GrpcServerLauncher create(Integer threadLimit) throws IOException;
+	}
 
 	private ThermoServerPool() {
 	}
 
-	/** Lazily start the Thermo server in the background (idempotent). */
+	/** Lazily start the Thermo server in the background (idempotent). The future fails if the JVM is shutting down. */
 	@API(status = API.Status.STABLE, since = "v26.7.31")
-	public static synchronized CompletableFuture<Integer> startAsync() {
+	public static CompletableFuture<Integer> startAsync() {
+		return startAsync(limit -> new GrpcServerLauncher(GrpcServerLauncher.pickFreePort(), limit));
+	}
+
+	static synchronized CompletableFuture<Integer> startAsync(LauncherFactory factory) {
+		if (jvmShuttingDown) {
+			return CompletableFuture.failedFuture(new IOException("Cannot start Thermo server during JVM shutdown"));
+		}
 		if (launcherFuture==null||launcherFuture.isCompletedExceptionally()||launcherFuture.isCancelled()) {
+			if (!shutdownHookRegistered) {
+				try {
+					Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(true), "MSRawJava-thermo-shutdown"));
+				} catch (IllegalStateException e) {
+					jvmShuttingDown=true;
+					return CompletableFuture.failedFuture(new IOException("Cannot start Thermo server during JVM shutdown", e));
+				}
+				shutdownHookRegistered=true;
+			}
 			Integer threadLimit=processingThreadLimit;
-			launcherFuture=CompletableFuture.supplyAsync(() -> {
-				int attempt=0;
-				while (true) {
-					attempt++;
-					try {
-						return new GrpcServerLauncher(GrpcServerLauncher.pickFreePort(), threadLimit); // <- your slow constructor
-					} catch (Exception e) {
-						Logger.logLine("Thermo server: startup attempt "+attempt+" failed: "+e.getClass().getSimpleName()+" - "+e.getMessage());
-						if (attempt>=MAX_START_ATTEMPTS) {
-							throw new CompletionException(e);
-						}
-						try {
-							Thread.sleep(RETRY_SLEEP_MS);
-						} catch (InterruptedException ie) {
-							Thread.currentThread().interrupt();
-							throw new CompletionException(ie);
+			CompletableFuture<GrpcServerLauncher> future=new CompletableFuture<>();
+			launcherFuture=future;
+			EXEC.execute(() -> {
+				try {
+					GrpcServerLauncher launcher=launch(future, threadLimit, factory);
+					if (launcherFuture!=future||!future.complete(launcher)) launcher.close();
+				} catch (Exception | Error e) {
+					future.completeExceptionally(e);
+				}
+			});
+		}
+		return launcherFuture.thenApply(GrpcServerLauncher::port);
+	}
+
+	private static GrpcServerLauncher launch(CompletableFuture<GrpcServerLauncher> future, Integer threadLimit, LauncherFactory factory)
+			throws Exception {
+		for (int attempt=1; launcherFuture==future; attempt++) {
+			try {
+				GrpcServerLauncher launcher=factory.create(threadLimit);
+				boolean ready=false;
+				try {
+					synchronized (ThermoServerPool.class) {
+						if (launcherFuture!=future) throw new CancellationException();
+						activeLauncher=launcher;
+					}
+					launcher.start();
+					ready=true;
+					return launcher;
+				} finally {
+					if (!ready) {
+						launcher.close();
+						synchronized (ThermoServerPool.class) {
+							if (activeLauncher==launcher) activeLauncher=null;
 						}
 					}
 				}
-			}, EXEC);
+			} catch (Exception e) {
+				if (launcherFuture!=future) throw new CancellationException();
+				Logger.logLine("Thermo server: startup attempt "+attempt+" failed: "+e.getClass().getSimpleName()+" - "+e.getMessage());
+				if (attempt>=MAX_START_ATTEMPTS) throw e;
+				try {
+					Thread.sleep(RETRY_SLEEP_MS);
+				} catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+					throw ie;
+				}
+			}
 		}
-		// Map to port when ready
-		return launcherFuture.thenApply(launcher -> {
-			return launcher.port();
-		});
+		throw new CancellationException();
 	}
 
 	public static synchronized void setProcessingThreadLimit(Integer threadLimit) {
@@ -133,21 +181,20 @@ public final class ThermoServerPool {
 
 	/** Shut down the server (safe to call any time). */
 	@API(status = API.Status.STABLE, since = "v26.7.31")
-	public static synchronized void shutdown() {
-		CompletableFuture<GrpcServerLauncher> f=launcherFuture;
-		launcherFuture=null;
-		if (f!=null) {
-			// Close when available (even if still starting)
-			f.whenComplete((launcher, ex) -> {
-				if (launcher!=null) {
-					try {
-						launcher.close();
-					} catch (Exception ignored) {
-						Logger.errorException(ignored);
-					}
-				}
-			});
-			f.cancel(true);
+	public static void shutdown() {
+		shutdown(false);
+	}
+
+	private static void shutdown(boolean jvmShutdown) {
+		CompletableFuture<GrpcServerLauncher> future;
+		synchronized (ThermoServerPool.class) {
+			if (jvmShutdown) jvmShuttingDown=true;
+			future=launcherFuture;
+			launcherFuture=null;
+			// Keep JVM shutdown synchronized with any explicit shutdown still closing the process.
+			if (activeLauncher!=null) activeLauncher.close();
+			activeLauncher=null;
 		}
+		if (future!=null&&!future.cancel(false)) future.thenAccept(GrpcServerLauncher::close);
 	}
 }

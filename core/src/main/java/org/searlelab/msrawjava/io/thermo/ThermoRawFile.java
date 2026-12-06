@@ -392,25 +392,29 @@ public final class ThermoRawFile implements StripeFileInterface, StructuredMetad
 		ThermoRawServiceGrpc.ThermoRawServiceBlockingStub stubToClose=stub;
 		String sessionIdToClose=sessionId;
 		String file=(rawPath!=null)?rawPath.toString():"<unknown>";
-		boolean interruptedAtEntry=Thread.currentThread().isInterrupted();
+		// Let the bounded remote close run on a cancelled worker, then restore its interrupt status.
+		boolean interruptedAtEntry=Thread.interrupted();
 		stub=null;
 		sessionId=null;
 		instrumentModel=Optional.empty();
 		channel=null;
 		try {
-			if (stubToClose!=null&&sessionIdToClose!=null&&channelToClose!=null) {
+			if (stubToClose!=null&&sessionIdToClose!=null) {
 				if (interruptedAtEntry) {
 					Logger.logLine("Previous request cancelled by user for "+file);
-				} else {
+				}
+				if (channelToClose!=null) {
 					sendCloseBestEffort(channelToClose, sessionIdToClose);
 				}
-			} else if (stubToClose!=null&&sessionIdToClose!=null&&interruptedAtEntry) {
-				Logger.logLine("Previous request cancelled by user for "+file);
 			}
 		} catch (RuntimeException e) {
 			Logger.errorLine("Unexpected Thermo close setup failure for "+file+": "+String.valueOf(e));
 		} finally {
-			shutdownChannel(channelToClose);
+			try {
+				shutdownChannel(channelToClose);
+			} finally {
+				if (interruptedAtEntry) Thread.currentThread().interrupt();
+			}
 		}
 	}
 
