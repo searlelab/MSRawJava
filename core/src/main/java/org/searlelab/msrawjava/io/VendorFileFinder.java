@@ -39,7 +39,7 @@ public final class VendorFileFinder {
 	/**
 	 * Collects vendor data roots under the given path.
 	 * - If the path is a .raw file, it's added to rawFiles.
-	 * - If the path is a .d directory, it's added to dDirs and not descended into.
+	 * - A .d directory or .d.zip file is added to dDirs without descending into the dataset.
 	 * - Otherwise, recursively walks and collects both.
 	 */
 	public static void findAndAddRawAndD(Path start, VendorFiles files) throws IOException {
@@ -49,7 +49,7 @@ public final class VendorFileFinder {
 	/**
 	 * Collects vendor data roots under the given path.
 	 * - If the path is a .raw file, it's added to rawFiles.
-	 * - If the path is a .d directory, it's added to dDirs and not descended into.
+	 * - A .d directory or .d.zip file is added to dDirs without descending into the dataset.
 	 * - If includeDia is true and the path is a .dia file, it's added to diaFiles.
 	 * - Otherwise, recursively walks and collects both (and .dia when enabled).
 	 */
@@ -60,7 +60,7 @@ public final class VendorFileFinder {
 	/**
 	 * Collects vendor data roots under the given path.
 	 * - If the path is a .raw file, it's added to rawFiles.
-	 * - If the path is a .d directory, it's added to dDirs and not descended into.
+	 * - A .d directory or .d.zip file is added to dDirs without descending into the dataset.
 	 * - If includeDia is true and the path is a .dia file, it's added to diaFiles.
 	 * - If includeMzml is true and the path is a .mzML file, it's added to mzmlFiles.
 	 * - Otherwise, recursively walks and collects all enabled types.
@@ -84,6 +84,8 @@ public final class VendorFileFinder {
 		if (Files.isRegularFile(root)) {
 			if (VendorFile.isThermoFile(root)) {
 				raw.add(root);
+			} else if (VendorFile.isDotDFile(root)) {
+				ddirs.add(root);
 			} else if (VendorFile.isDiaFile(root)) {
 				dias.add(root);
 			} else if (includeMzml&&VendorFile.isMzMLFile(root)) {
@@ -115,6 +117,8 @@ public final class VendorFileFinder {
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
 				if (attrs.isRegularFile()&&VendorFile.isThermoFile(file)) {
 					raw.add(file.toAbsolutePath().normalize());
+				} else if (attrs.isRegularFile()&&VendorFile.isDotDFile(file)) {
+					ddirs.add(file.toAbsolutePath().normalize());
 				} else if (includeDia&&attrs.isRegularFile()&&VendorFile.isDiaFile(file)) {
 					dias.add(file.toAbsolutePath().normalize());
 				} else if (includeMzml&&attrs.isRegularFile()&&VendorFile.isMzMLFile(file)) {

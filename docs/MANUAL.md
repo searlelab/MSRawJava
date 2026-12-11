@@ -28,7 +28,7 @@ The feature descriptions below follow that workflow: install MSForest, screen a 
 Supported input types:
 
 - Thermo `.raw`
-- Bruker timsTOF `.d` directories
+- Bruker timsTOF `.d` directories and `.d.zip` archives
 - EncyclopeDIA `.dia`
 - `mzML`
 
@@ -148,11 +148,11 @@ The window has three main areas, shown in Figure 1:
 
 ### Opening a Directory
 
-Use the directory tree to browse to a folder containing raw files. Selecting a directory scans it for supported files and updates the summary table. The scanner recognizes Thermo `.raw` files, Bruker `.d` directories containing `analysis.tdf`, EncyclopeDIA `.dia` files, and `mzML` files. Directories with a `.d` extension but no `analysis.tdf`, including TSF-only acquisitions, remain ordinary navigable folders.
+Use the directory tree to browse to a folder containing raw files. Selecting a directory scans it for supported files and updates the summary table. The scanner recognizes Thermo `.raw` files, Bruker `.d` directories containing `analysis.tdf` and `.d.zip` archives, EncyclopeDIA `.dia` files, and `mzML` files. Directories with a `.d` extension but no `analysis.tdf`, including TSF-only acquisitions, remain ordinary navigable folders.
 
 Selecting a drive or filesystem root shows a directory-selection hint without scanning the drive. Choose a subfolder to scan its datasets. Root navigation does not replace the last remembered directory. Opening a dataset directly in a root shows a message explaining that it must be moved into a subfolder to be selected in the browser. The GUI's TDF requirement does not change MSRawJava core or CLI discovery: those still recognize TSF `.d` inputs and report the specific unsupported-TSF diagnostic.
 
-You can also use **File > Open** to choose a supported dataset. The chooser starts with the supported raw-file filter and includes a **Bruker datasets (*.d)** filter. Bruker `.d` directories are selectable datasets: double-clicking one selects it instead of navigating into its contents. MSForest selects the enclosing folder in the browser and highlights the dataset without opening a visualization. **View > Visualize Raw File** uses the same chooser and opens the visualization directly. Approving an unsupported file or folder shows an error message and preserves the current browser location; canceling the chooser stays silent.
+You can also use **File > Open** to choose a supported dataset. The chooser starts with the supported raw-file filter and includes a **Bruker datasets (*.d, *.d.zip)** filter. Bruker `.d` directories are selectable datasets: double-clicking one selects it instead of navigating into its contents. MSForest selects the enclosing folder in the browser and highlights the dataset without opening a visualization. **View > Visualize Raw File** uses the same chooser and opens the visualization directly. Approving an unsupported file or folder shows an error message and preserves the current browser location; canceling the chooser stays silent.
 
 Drag a file from your file manager onto the directory tree, including its empty area, to navigate to its enclosing folder. The whole tree pane highlights as the drop target; hovering over a directory row does not choose a destination folder. Supported datasets are also selected in the table. Dropping an ordinary directory navigates into that directory; dropping a `.d` bundle selects it in its parent folder. Drops only navigate and do not move or copy files. For a multi-file drop, MSForest uses the first existing target. Opening a dataset clears a search or vendor filter only if that filter would hide the requested row.
 
@@ -164,13 +164,13 @@ Installed MSForest launchers can handle `.raw`, `.dia`, `.mzML`, and `.tdf` file
 - **macOS:** MSForest registers as an alternate viewer for all four extensions. To make it the default for an extension, select a file of that type in Finder, choose **Get Info > Open with > MSForest**, and click **Change All**. Use **Open With > Other** if MSForest is not listed yet.
 - **Linux:** In the installer's **File Associations** pane, select the desired extensions to install their MIME/desktop integration. Each extension has its own checkbox, initially unchecked. In your file manager's **Open With** or **Properties** dialog, choose MSForest as the default application. Labels vary by desktop environment.
 
-Repeat the default-app selection for each extension you want MSForest to open. Opening a Bruker `analysis.tdf` reveals and selects its containing `.d` dataset; the folder must contain `analysis.tdf`. You can also open `.d` datasets through the chooser or by dropping them into the tree.
+Repeat the default-app selection for each extension you want MSForest to open. Opening a Bruker `analysis.tdf` reveals and selects its containing `.d` dataset; the folder must contain `analysis.tdf`. You can open both `.d` folders and `.d.zip` archives through the chooser or by dropping them into the tree.
 
 Directory scans run in the background. Large folders and network drives may take longer, especially while MSForest reads slower metrics such as gradient length, total TIC, and TIC traces.
 
 ### Directory Summary Table
 
-The summary table gives one row per discovered raw file. The columns are:
+The summary table gives one row per discovered dataset. If `sample.d` and `sample.d.zip` are both present, both filenames appear as separate rows. The ZIP row shows the compressed file size. The columns are:
 
 - `#`: table row number.
 - `File`: raw file or directory name.
@@ -342,13 +342,13 @@ The **Demux** checkbox has three states. The default indeterminate `-` state let
 
 During automatic conversion, MSForest/MSRawJava reads the isolation-window summary and classifies the method as DDA, PRM, or DIA. DIA files with a consistent half-overlap staggered pattern are treated as staggered-window DIA and are demultiplexed for supported Thermo, EncyclopeDIA `.dia`, and `mzML` inputs. Non-staggered DIA files are converted without demultiplexing. If adjacent non-staggered DIA windows overlap by a small, consistent amount, MSForest treats that overlap as an instrument-method margin and trims half of the overlap from each side of each MS2 isolation window before writing output. For example, neighboring 3 m/z windows spaced every 2 m/z have a 1 m/z overlap, so MSForest records a 0.5 m/z precursor margin. Demultiplexing and precursor-margin trimming are mutually exclusive; if both are explicitly requested for the same file, conversion fails rather than guessing which correction to apply.
 
-Bruker `.d` files do not support staggered demultiplexing in MSForest. When Bruker files are selected, the GUI disables the checkbox and conversion proceeds without demultiplexing.
+Bruker timsTOF inputs do not support staggered demultiplexing in MSForest. When Bruker files are selected, the GUI disables the checkbox and conversion proceeds without demultiplexing.
 
 Demux tolerance is set in **File > Preferences > Conversion**.
 
 ### Output Naming
 
-For normal conversions, the output file uses the input base name with the selected output extension.
+For normal conversions, the output file uses the input base name with the selected output extension. For example, `sample.d` and `sample.d.zip` produce `sample.dia` and `sample.d.dia`, respectively.
 
 Demultiplexed outputs include a `.demux` suffix before the output extension. For example:
 
@@ -576,7 +576,7 @@ For version `v26.5.28`, release artifacts commonly include `26.5.28` in the file
 
 ### Basic Examples
 
-Convert every supported Thermo `.raw` and Bruker `.d` file under a directory to the default EncyclopeDIA `.dia` output:
+Convert every supported Thermo `.raw` and Bruker timsTOF input under a directory to the default EncyclopeDIA `.dia` output:
 
 ```bash
 java -jar MSRawJava.jar /path/to/raws/
@@ -620,7 +620,7 @@ java -jar MSRawJava.jar --threads 4 -f mzml /path/to/raws/
 
 ### Input Discovery
 
-The CLI always discovers Thermo `.raw` files and Bruker `.d` directories. By default, directory discovery does not include `.dia` or `mzML` files unless explicitly enabled.
+The CLI always discovers Thermo `.raw` files, Bruker `.d` directories, and Bruker `.d.zip` archives. By default, directory discovery does not include `.dia` or `mzML` files unless explicitly enabled.
 
 Use these flags when you want to convert or demultiplex existing intermediate files:
 
@@ -630,6 +630,14 @@ java -jar MSRawJava.jar --discoverMzMLFiles -f dia /path/to/mzml-files/
 ```
 
 If no supported files are found, the CLI prints an error listing supported vendor/file types.
+
+### Temporary Storage for Bruker Archives
+
+A `.d.zip` archive can contain the two TDF files at its root or together in a single top-level `.d` folder. Summaries stage only `analysis.tdf`. Spectrum viewing and conversion also stage `analysis.tdf_bin`. Overlapping readers in one JVM share those files. Separate JVMs each need enough space for their own uncompressed copy.
+
+Set `--tims-staging-dir DIR` to use a specific volume for a CLI conversion. Set `-Dmsrawjava.tims.stagingDir=DIR` in JVM options for a default shared by the CLI, library, and MSForest. The CLI flag takes precedence. The default is `java.io.tmpdir`.
+
+MSRawJava removes the staged files when the last reader closes. A separate cleanup process handles application exit, including when the application JVM is forcibly stopped. Staged files can remain if the application and cleanup process are both forcibly stopped.
 
 ### Output Format
 
@@ -688,7 +696,7 @@ Configure demultiplexing:
 
 `--demux-k` sets the local approximation size. Valid values are 7 through 9. `--demux-interp` selects the interpolation method. `--demux-exclude-edges` omits edge sub-windows with single coverage. `--demux-ppm` sets the ion-matching mass tolerance.
 
-MSRawJava also auto-detects repeated small overlaps between adjacent non-staggered DIA windows as precursor margins and trims half of that overlap from each side of MS2 isolation windows. Override this with `--precursorMarginSize #` when you need a specific per-side trim. Demultiplexing is not available for Bruker `.d` files. If requested for Bruker input, MSRawJava reports that it will process without demultiplexing.
+MSRawJava also auto-detects repeated small overlaps between adjacent non-staggered DIA windows as precursor margins and trims half of that overlap from each side of MS2 isolation windows. Override this with `--precursorMarginSize #` when you need a specific per-side trim. Demultiplexing is not available for Bruker timsTOF inputs. If requested for Bruker input, MSRawJava reports that it will process without demultiplexing.
 
 ### Logging and Console Behavior
 
@@ -713,6 +721,7 @@ java -jar MSRawJava.jar --no-ansi -f dia /data/raw
 ```text
 -f, --format [fmt]        Output format: dia|mgf|mzml
 -o, --output [path]       Output directory
+--tims-staging-dir DIR   Temporary extraction directory for Bruker .d.zip inputs
 --log-file [path]         Write log output to a file
 --min-ms1 [#]             Minimum MS1 intensity threshold for timsTOF (default 5.0)
 --min-ms2 [#]             Minimum MS2 intensity threshold for timsTOF (default 25.0)
@@ -744,7 +753,7 @@ Important classes and interfaces:
 
 - `StripeFileInterface`: common reader interface for metadata, ranges, TIC traces, scan summaries, MS1 scans, MS2 scans, and on-demand spectra.
 - `ThermoRawFile`: reader for Thermo `.raw` files through the bundled local server.
-- `BrukerTIMSFile`: reader for Bruker timsTOF `.d` directories through the bundled native bridge.
+- `BrukerTIMSFile`: reader for Bruker timsTOF `.d` directories and `.d.zip` archives through the bundled native bridge.
 - `EncyclopeDIAFile`: reader/writer for `.dia` files.
 - `MzmlFile`: reader for `mzML` files.
 - `VendorFileFinder`: directory discovery for supported input types.
@@ -769,7 +778,7 @@ try {
 }
 ```
 
-For Bruker data, use `BrukerTIMSFile` and open the `.d` directory path.
+For Bruker data, open the `.d` directory or `.d.zip` archive path with `BrukerTIMSFile`.
 
 ### Minimal Conversion Example
 
@@ -885,7 +894,7 @@ Common symptom-to-view mapping:
 Confirm that the selected path contains supported files:
 
 - Thermo `.raw`
-- Bruker `.d`
+- Bruker `.d` and `.d.zip`
 - EncyclopeDIA `.dia`
 - `mzML`
 

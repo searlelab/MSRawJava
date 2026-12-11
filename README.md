@@ -1,7 +1,7 @@
 # **MS**RawJava: Java-first readers for Bruker timsTOF and Thermo RAW
 <img align="left" src="core/msrawjava.png" width=200 style="margin-right: 15px;">
 
-**MS**RawJava is a Java-first toolkit and CLI for efficiently reading and converting Bruker timsTOF `.d` and Thermo `.raw` files on Windows, Linux, and MacOS X. The core library normalizes spectra and metadata into a standard object model, produces analysis-ready outputs (`.mzML`, `.MGF`, and [EncyclopeDIA](https://bitbucket.org/searleb/encyclopedia/wiki/Home) `.DIA`), and keeps vendor specifics isolated behind a JNI bridge for Bruker and a local gRPC client for Thermo. **MS**RawJava inspects the acquisition structure to infer whether data are DDA, PRM, or DIA. For DIA conversion, it determines whether staggered-window demultiplexing is needed and whether repeated isolation-window overlaps should be treated as precursor margins to trim from MS2 windows (can be overridden).
+**MS**RawJava is a Java-first toolkit and CLI for efficiently reading and converting Bruker timsTOF `.d` directories and `.d.zip` archives, plus Thermo `.raw` files on Windows, Linux, and MacOS X. The core library normalizes spectra and metadata into a standard object model, produces analysis-ready outputs (`.mzML`, `.MGF`, and [EncyclopeDIA](https://bitbucket.org/searleb/encyclopedia/wiki/Home) `.DIA`), and keeps vendor specifics isolated behind a JNI bridge for Bruker and a local gRPC client for Thermo. **MS**RawJava inspects the acquisition structure to infer whether data are DDA, PRM, or DIA. For DIA conversion, it determines whether staggered-window demultiplexing is needed and whether repeated isolation-window overlaps should be treated as precursor margins to trim from MS2 windows (can be overridden).
 
 <img align="right" src="gui/splash@2x.png" width=300 style="margin-left: 15px;">
 
@@ -60,11 +60,12 @@ A license to [Install4j](https://www.ej-technologies.com/install4j) was gracious
 
 
 ## **MS**RawJava CLI usage
-The CLI in `Main.java` accepts files or directories and searches them for Bruker `.d` and Thermo `.raw` files, with optional [EncyclopeDIA](https://bitbucket.org/searleb/encyclopedia/wiki/Home) `.dia` discovery when enabled. Command line options include:
+The CLI in `Main.java` accepts files or directories and searches them for Bruker `.d` directories and `.d.zip` archives, plus Thermo `.raw` files, with optional [EncyclopeDIA](https://bitbucket.org/searleb/encyclopedia/wiki/Home) `.dia` discovery when enabled. Command line options include:
 
 ```
   -f, --format [fmt]        Output format: dia|mgf|mzml (default dia)
   -o, --output [path]       Where new files get written (default same directory as input)
+  --tims-staging-dir DIR   Temporary extraction directory for Bruker .d.zip inputs
   --log-file [path]         Write log output to a file (overwrites on each run)
   --min-ms1 [#]             Minimum MS1 intensity threshold for timsTOF (default 5.0)
   --min-ms2 [#]             Minimum MS2 intensity threshold for timsTOF (default 25.0)
@@ -81,6 +82,8 @@ The CLI in `Main.java` accepts files or directories and searches them for Bruker
   --no-ansi                 Disable ANSI output, even on TTYs
   --silent                  Suppress all non-error output
 ```
+
+For `.d.zip`, MSRawJava stages `analysis.tdf` for summaries and extracts `analysis.tdf_bin` when spectra are first read. Use `--tims-staging-dir DIR` for a conversion, or set the JVM property `-Dmsrawjava.tims.stagingDir=DIR` for CLI, library, and MSForest use. The CLI flag takes precedence and the default is `java.io.tmpdir`. Allow room for the uncompressed TDF pair. Staged runs are deleted after the last reader closes, and a cleanup process removes leftovers when the application exits.
 
 Examples:
 

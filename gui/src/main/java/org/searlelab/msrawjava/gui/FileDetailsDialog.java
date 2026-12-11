@@ -7,6 +7,7 @@ import java.awt.GridBagLayout;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.io.File;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.swing.JDialog;
 import javax.swing.JLabel;
@@ -100,6 +101,7 @@ public class FileDetailsDialog {
 		dlg.setVisible(true);
 
 		final RawBrowserPanel[] panelRef=new RawBrowserPanel[1];
+		AtomicReference<AutoCloseable> pendingPreview=new AtomicReference<>();
 		SwingWorker<StripeResult, String> worker=new SwingWorker<>() {
 			@Override
 			protected StripeResult doInBackground() throws Exception {
@@ -109,16 +111,16 @@ public class FileDetailsDialog {
 						VendorFile vendor=VendorFile.fromPath(f.toPath()).orElse(null);
 						if (vendor==VendorFile.BRUKER) {
 							BrukerTIMSFile raw=new BrukerTIMSFile();
-							raw.openFile(f.toPath());
 							stripe=raw;
+							raw.openFile(f.toPath());
 							RawBrowserData data=RawBrowserDataLoader.build(raw);
-							return StripeResult.success(raw, data);
+							return publishPreview(raw, data);
 						} else if (vendor==VendorFile.THERMO) {
 							ThermoRawFile raw=new ThermoRawFile();
-							raw.openFile(f.toPath());
 							stripe=raw;
+							raw.openFile(f.toPath());
 							RawBrowserData data=RawBrowserDataLoader.build(raw);
-							return StripeResult.success(raw, data);
+							return publishPreview(raw, data);
 						} else if (vendor==VendorFile.ENCYCLOPEDIA) {
 							EncyclopeDIAFile dia=new EncyclopeDIAFile();
 							dia.openFile(f);
@@ -147,66 +149,59 @@ public class FileDetailsDialog {
 							}
 							stripe=dia;
 							RawBrowserData data=RawBrowserDataLoader.build(dia);
-							return StripeResult.success(dia, data);
+							return publishPreview(dia, data);
 						} else if (vendor==VendorFile.MZML) {
 							MzmlFile mzml=new MzmlFile();
 							mzml.openFile(f);
 							stripe=mzml;
 							RawBrowserData data=RawBrowserDataLoader.build(mzml);
-							return StripeResult.success(mzml, data);
+							return publishPreview(mzml, data);
 						} else {
 							return StripeResult.error("Unsupported file");
 						}
-					} catch (Exception e) {
-						if (stripe!=null) {
-							try {
-								stripe.close();
-							} catch (Throwable ignore) {
-								Logger.errorException(ignore);
-							}
-						}
-						throw e;
+					} catch (Exception|Error failure) {
+						closePreview(stripe==null?null:stripe::close);
+						throw failure;
 					}
 				}
+			}
+
+			private StripeResult publishPreview(StripeFileInterface stripe, RawBrowserData data) {
+				pendingPreview.set(stripe::close);
+				if (isCancelled()) closePreview(pendingPreview.getAndSet(null));
+				return StripeResult.success(stripe, data);
 			}
 
 			@Override
 			protected void done() {
 				loading.stop();
+				if (isCancelled()||!dlg.isDisplayable()) {
+					closePreviewInBackground(pendingPreview.getAndSet(null));
+					dlg.dispose();
+					return;
+				}
 				try {
-					if (isCancelled()) {
-						StripeResult cancelled=get();
-						if (cancelled!=null&&cancelled.stripe!=null) {
-							try {
-								cancelled.stripe.close();
-							} catch (Throwable ignore) {
-								Logger.errorException(ignore);
-							}
-						}
-						dlg.dispose();
-						return;
-					}
 					StripeResult result=get();
 					if (result==null||result.error!=null) {
 						dlg.setContentPane(new JLabel(result!=null?result.error:"Cannot parse file!"));
 					} else {
 						RawBrowserPanel panel=new RawBrowserPanel(result.stripe, result.data);
 						panelRef[0]=panel;
+						pendingPreview.set(null);
 						dlg.setContentPane(panel);
 					}
-					dlg.revalidate();
-					dlg.repaint();
-					} catch (Exception ex) {
-						if (isExpectedPreviewFailure(ex)) {
-							Logger.logLine("Cannot parse file preview: "+f.getAbsolutePath());
-						} else {
-							Logger.logException(ex);
-						}
-						dlg.setContentPane(new JLabel("Cannot parse file!"));
-						dlg.revalidate();
-						dlg.repaint();
+				} catch (Exception ex) {
+					closePreviewInBackground(pendingPreview.getAndSet(null));
+					if (isExpectedPreviewFailure(ex)) {
+						Logger.logLine("Cannot parse file preview: "+f.getAbsolutePath());
+					} else {
+						Logger.logException(ex);
 					}
+					dlg.setContentPane(new JLabel("Cannot parse file!"));
 				}
+				dlg.revalidate();
+				dlg.repaint();
+			}
 		};
 
 		// Cancel load if dialog closes
@@ -222,13 +217,8 @@ public class FileDetailsDialog {
 				if (browser!=null) {
 					browser.getWindowMenuController().unregisterVisualizationWindow(dlg);
 				}
-				if (panelRef[0]!=null) {
-					try {
-						panelRef[0].close();
-					} catch (Throwable ignore) {
-						Logger.errorException(ignore);
-					}
-				}
+				closePreviewInBackground(panelRef[0]);
+				panelRef[0]=null;
 			}
 		});
 		dlg.addComponentListener(new ComponentAdapter() {
@@ -244,6 +234,26 @@ public class FileDetailsDialog {
 		});
 
 		worker.execute();
+	}
+
+	private static void closePreview(AutoCloseable preview) {
+		if (preview==null) return;
+		try {
+			preview.close();
+		} catch (Exception failure) {
+			Logger.errorException(failure);
+		}
+	}
+
+	private static void closePreviewInBackground(AutoCloseable preview) {
+		if (preview==null) return;
+		new SwingWorker<Void, Void>() {
+			@Override
+			protected Void doInBackground() {
+				closePreview(preview);
+				return null;
+			}
+		}.execute();
 	}
 
 	private static boolean isExpectedPreviewFailure(Throwable failure) {

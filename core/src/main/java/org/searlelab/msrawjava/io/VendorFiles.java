@@ -72,6 +72,7 @@ public class VendorFiles {
 		mzmlFiles.addAll(p);
 	}
 
+	/** Returns Bruker .d directories and .d.zip archive files. */
 	public ArrayList<Path> getBrukerDirs() {
 		return dDirs;
 	}

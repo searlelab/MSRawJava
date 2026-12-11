@@ -2,8 +2,12 @@ package org.searlelab.msrawjava.io.tims;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -24,6 +28,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.DataFormatException;
@@ -31,6 +36,7 @@ import java.util.zip.DataFormatException;
 import org.searlelab.msrawjava.API;
 import org.searlelab.msrawjava.io.StructuredMetadataProvider;
 import org.searlelab.msrawjava.io.StripeFileInterface;
+import org.searlelab.msrawjava.io.VendorFile;
 import org.searlelab.msrawjava.io.mzml.InstrumentComponent;
 import org.searlelab.msrawjava.io.mzml.InstrumentId;
 import org.searlelab.msrawjava.io.utils.DataAcquisitionType;
@@ -43,10 +49,12 @@ import org.searlelab.msrawjava.model.PrecursorScan;
 import org.searlelab.msrawjava.model.Range;
 import org.searlelab.msrawjava.model.ScanSummary;
 import org.searlelab.msrawjava.model.WindowData;
+import org.sqlite.SQLiteConfig;
 
 import com.google.common.collect.ImmutableMultimap;
 import com.google.common.collect.LinkedHashMultimap;
 import com.google.common.collect.Multimap;
+import com.google.common.io.BaseEncoding;
 
 import gnu.trove.list.array.TDoubleArrayList;
 import gnu.trove.list.array.TFloatArrayList;
@@ -75,7 +83,13 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 	private File fileObj=null;
 	private String originalFileName=null;
 	private Connection conn=null;
-	private TimsReader reader=null;
+	private volatile TimsReader reader=null;
+	private volatile TimsZipStaging staging;
+	private Path analysisTdf;
+	private Optional<MzCalibrator> archiveCalibrator;
+	private IOException nativeStartupFailure;
+	// Hold the lifecycle lock for the entire query, including result iteration and statement close.
+	private final ReentrantReadWriteLock lifecycle=new ReentrantReadWriteLock(true);
 	private volatile boolean open=false;
 	private int ms1Key=0;
 	private int ms2Key=-1; // unknown
@@ -106,49 +120,81 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 
 	/** Histogram of MsMsType values present. */
 	public Map<Integer, Integer> msmsTypeHistogram() throws SQLException {
-		String sql="SELECT MsMsType, COUNT(*) FROM Frames GROUP BY MsMsType ORDER BY MsMsType";
-		Map<Integer, Integer> out=new LinkedHashMap<>();
-		try (PreparedStatement ps=conn.prepareStatement(sql); ResultSet rs=ps.executeQuery()) {
-			while (rs.next())
-				out.put(rs.getInt(1), rs.getInt(2));
+		lifecycle.readLock().lock();
+		try {
+			if (conn==null) throw new SQLException("TIMSStripeFile is closed");
+			String sql="SELECT MsMsType, COUNT(*) FROM Frames GROUP BY MsMsType ORDER BY MsMsType";
+			Map<Integer, Integer> out=new LinkedHashMap<>();
+			try (PreparedStatement ps=conn.prepareStatement(sql); ResultSet rs=ps.executeQuery()) {
+				while (rs.next())
+					out.put(rs.getInt(1), rs.getInt(2));
+			}
+			return out;
+		} finally {
+			lifecycle.readLock().unlock();
 		}
-		return out;
 	}
 
 	public Range getRtRange() throws SQLException {
-		try (PreparedStatement ps=conn.prepareStatement("SELECT MIN(Time), MAX(Time) FROM Frames"); ResultSet rs=ps.executeQuery()) {
-			if (!rs.next()) return new Range(0, Float.MAX_VALUE);
-			return new Range(rs.getDouble(1), rs.getDouble(2));
+		lifecycle.readLock().lock();
+		try {
+			if (conn==null) throw new SQLException("TIMSStripeFile is closed");
+			try (PreparedStatement ps=conn.prepareStatement("SELECT MIN(Time), MAX(Time) FROM Frames"); ResultSet rs=ps.executeQuery()) {
+				if (!rs.next()) return new Range(0, Float.MAX_VALUE);
+				return new Range(rs.getDouble(1), rs.getDouble(2));
+			}
+		} finally {
+			lifecycle.readLock().unlock();
 		}
 	}
 
 	@Override
 	public void openFile(File userFile) throws IOException, SQLException {
-		if (conn!=null) {
-			close();
-		}
 		openFile(userFile.toPath());
 	}
 
-	public void openFile(Path dPath) throws IOException, SQLException {
-		if (conn!=null||reader!=null||open) {
-			close();
-		}
-		open=false;
+	public void openFile(Path input) throws IOException, SQLException {
+		openFile(input, null);
+	}
 
-		Objects.requireNonNull(dPath, "dPath");
-		Path tdfPath=dPath.resolve("analysis.tdf");
-		if (!Files.isRegularFile(tdfPath)) {
-			if (Files.isRegularFile(dPath.resolve("analysis.tsf"))) {
-				throw new UnsupportedTsfException(dPath);
+	/** Opens an acquisition, with an optional staging directory override for ZIP inputs. */
+	public void openFile(Path input, Path stagingDirectory) throws IOException, SQLException {
+		lifecycle.writeLock().lock();
+		try {
+			closeResources();
+			Objects.requireNonNull(input, "input");
+			this.dPath=input;
+			this.fileObj=input.toFile();
+			this.originalFileName=input.getFileName().toString();
+			boolean archived=VendorFile.isBrukerArchiveName(originalFileName);
+			if (archived) {
+				staging=TimsZipStaging.acquire(input, stagingDirectory);
+				analysisTdf=staging.metadata();
+			} else {
+				analysisTdf=input.resolve(TimsZipStaging.TDF);
+				if (!Files.isRegularFile(analysisTdf)) {
+					if (Files.isRegularFile(input.resolve("analysis.tsf"))) throw new UnsupportedTsfException(input);
+					throw new IOException("Bruker timsTOF input is missing analysis.tdf: "+input);
+				}
 			}
-			throw new IOException("Bruker timsTOF input is missing analysis.tdf: "+dPath);
+			openDataset(archived);
+		} catch (IOException|SQLException|RuntimeException|Error failure) {
+			closeResources();
+			throw failure;
+		} finally {
+			lifecycle.writeLock().unlock();
 		}
-		this.dPath=dPath;
-		this.fileObj=dPath.toFile();
-		this.originalFileName=dPath.getFileName().toString();
-		String url="jdbc:sqlite:"+tdfPath.toAbsolutePath();
-		this.conn=DriverManager.getConnection(url);
+	}
+
+	private void openDataset(boolean archived) throws SQLException {
+		String url="jdbc:sqlite:"+analysisTdf.toAbsolutePath();
+		if (archived) {
+			SQLiteConfig config=new SQLiteConfig();
+			config.setReadOnly(true);
+			this.conn=DriverManager.getConnection(url, config.toProperties());
+		} else {
+			this.conn=DriverManager.getConnection(url);
+		}
 		this.conn.setAutoCommit(false);
 		Optional<MzCalibrationParams> params=readCalibrationParams();
 
@@ -209,7 +255,11 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 			calibrator=Optional.of(new MzCalibrationPoly(digitizerNumSamples, mzAcqRangeLower, mzAcqRangeUpper, params.get()));
 		}
 
-		this.reader=TimsReader.open(dPath, calibrator);
+		if (archived) {
+			archiveCalibrator=calibrator;
+		} else {
+			this.reader=TimsReader.open(dPath, calibrator);
+		}
 
 		Map<Integer, Integer> hist=new LinkedHashMap<>();
 		try (PreparedStatement ps=conn.prepareStatement("SELECT MsMsType, COUNT(*) FROM Frames GROUP BY MsMsType ORDER BY MsMsType");
@@ -261,12 +311,20 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 			OneOverK0AcqRangeUpper=rs.getFloat(1);
 		}
 
-		open=true;
 		determineStructure();
+		open=true;
 	}
 
 	public Optional<MzCalibrationParams> readCalibrationParams() {
+		lifecycle.readLock().lock();
+		try {
+			return conn==null?Optional.empty():fetchCalibrationParams();
+		} finally {
+			lifecycle.readLock().unlock();
+		}
+	}
 
+	private Optional<MzCalibrationParams> fetchCalibrationParams() {
 		try {
 			if (tableExists("MzCalibration")) {
 				final String sql="SELECT DigitizerTimebase, DigitizerDelay, T1, T2, dC1, dC2, C0, C1, C2, C3, C4 FROM MzCalibration ORDER BY Id LIMIT 1";
@@ -302,7 +360,13 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 
 	/** Return acquired isolation-window boundaries and stats; empty for datasets without MS2 windows. */
 	public Map<Range, WindowData> getRanges() {
-		return RawFileStructureTools.trimRanges(fetchRanges(), precursorMarginSize);
+		lifecycle.readLock().lock();
+		try {
+			if (conn==null) throw new IllegalStateException("TIMSStripeFile is closed");
+			return RawFileStructureTools.trimRanges(fetchRanges(), precursorMarginSize);
+		} finally {
+			lifecycle.readLock().unlock();
+		}
 	}
 
 	private Map<Range, WindowData> fetchRanges() {
@@ -407,22 +471,28 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 
 	/** for testing */
 	double[] getPrecursorMzs() {
+		lifecycle.readLock().lock();
 		try {
-			if (!tableExists("Precursors")) return new double[0];
-			try (PreparedStatement ps=conn.prepareStatement("SELECT MonoisotopicMz FROM Precursors WHERE MonoisotopicMz IS NOT NULL");
-					ResultSet rs=ps.executeQuery()) {
-				TDoubleArrayList precursors=new TDoubleArrayList();
-				while (rs.next()) {
-					double monoMz=rs.getDouble(1);
-					precursors.add(monoMz);
+			if (conn==null) throw new IllegalStateException("TIMSStripeFile is closed");
+			try {
+				if (!tableExists("Precursors")) return new double[0];
+				try (PreparedStatement ps=conn.prepareStatement("SELECT MonoisotopicMz FROM Precursors WHERE MonoisotopicMz IS NOT NULL");
+						ResultSet rs=ps.executeQuery()) {
+					TDoubleArrayList precursors=new TDoubleArrayList();
+					while (rs.next()) {
+						double monoMz=rs.getDouble(1);
+						precursors.add(monoMz);
+					}
+					return precursors.toArray();
 				}
-				return precursors.toArray();
-			}
 
-		} catch (SQLException e) {
-			Logger.errorLine("Error getting precursors:");
-			Logger.errorException(e);
-			throw new RuntimeException(e);
+			} catch (SQLException e) {
+				Logger.errorLine("Error getting precursors:");
+				Logger.errorException(e);
+				throw new RuntimeException(e);
+			}
+		} finally {
+			lifecycle.readLock().unlock();
 		}
 	}
 
@@ -431,28 +501,38 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 	 */
 	@Override
 	public float getTIC() throws IOException, SQLException {
-		ensureOpen();
-		final String sql="SELECT COALESCE(SUM(SummedIntensities), 0.0) FROM Frames WHERE MsMsType = "+ms1Key;
-		try (PreparedStatement ps=conn.prepareStatement(sql); ResultSet rs=ps.executeQuery()) {
-			if (rs.next()) {
-				return (float)rs.getDouble(1);
+		lifecycle.readLock().lock();
+		try {
+			ensureOpen();
+			final String sql="SELECT COALESCE(SUM(SummedIntensities), 0.0) FROM Frames WHERE MsMsType = "+ms1Key;
+			try (PreparedStatement ps=conn.prepareStatement(sql); ResultSet rs=ps.executeQuery()) {
+				if (rs.next()) {
+					return (float)rs.getDouble(1);
+				}
+				return 0f;
 			}
-			return 0f;
+		} finally {
+			lifecycle.readLock().unlock();
 		}
 	}
 
 	@Override
 	public Pair<float[], float[]> getTICTrace() throws IOException, SQLException {
-		ensureOpen();
-		final String sql="SELECT time, SummedIntensities FROM Frames WHERE MsMsType = "+ms1Key;
-		TFloatArrayList time=new TFloatArrayList();
-		TFloatArrayList TIC=new TFloatArrayList();
-		try (PreparedStatement ps=conn.prepareStatement(sql); ResultSet rs=ps.executeQuery()) {
-			while (rs.next()) {
-				time.add((float)rs.getDouble(1));
-				TIC.add((float)rs.getDouble(2));
+		lifecycle.readLock().lock();
+		try {
+			ensureOpen();
+			final String sql="SELECT time, SummedIntensities FROM Frames WHERE MsMsType = "+ms1Key;
+			TFloatArrayList time=new TFloatArrayList();
+			TFloatArrayList TIC=new TFloatArrayList();
+			try (PreparedStatement ps=conn.prepareStatement(sql); ResultSet rs=ps.executeQuery()) {
+				while (rs.next()) {
+					time.add((float)rs.getDouble(1));
+					TIC.add((float)rs.getDouble(2));
+				}
+				return new Pair<float[], float[]>(time.toArray(), TIC.toArray());
 			}
-			return new Pair<float[], float[]>(time.toArray(), TIC.toArray());
+		} finally {
+			lifecycle.readLock().unlock();
 		}
 	}
 
@@ -461,17 +541,22 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 	 */
 	@Override
 	public float getGradientLength() throws IOException, SQLException {
-		ensureOpen();
-		final String sql="SELECT MIN(Time), MAX(Time) FROM Frames";
-		try (PreparedStatement ps=conn.prepareStatement(sql); ResultSet rs=ps.executeQuery()) {
-			if (rs.next()) {
-				double tMin=rs.getDouble(1);
-				double tMax=rs.getDouble(2);
-				// Guard against nulls or weird ordering
-				if (rs.wasNull()) return 0f; // only checks last read column, but both MIN/MAX on empty give NULL
-				return (float)Math.max(0.0, tMax-tMin);
+		lifecycle.readLock().lock();
+		try {
+			ensureOpen();
+			final String sql="SELECT MIN(Time), MAX(Time) FROM Frames";
+			try (PreparedStatement ps=conn.prepareStatement(sql); ResultSet rs=ps.executeQuery()) {
+				if (rs.next()) {
+					double tMin=rs.getDouble(1);
+					double tMax=rs.getDouble(2);
+					// Guard against nulls or weird ordering
+					if (rs.wasNull()) return 0f; // only checks last read column, but both MIN/MAX on empty give NULL
+					return (float)Math.max(0.0, tMax-tMin);
+				}
+				return 0f;
 			}
-			return 0f;
+		} finally {
+			lifecycle.readLock().unlock();
 		}
 	}
 
@@ -489,6 +574,18 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 
 	@Override
 	public void close() {
+		TimsZipStaging current=staging;
+		if (current!=null) current.cancelPendingIfUnshared();
+		lifecycle.writeLock().lock();
+		try {
+			closeResources();
+		} finally {
+			lifecycle.writeLock().unlock();
+		}
+	}
+
+	private void closeResources() {
+		open=false;
 		try {
 			if (reader!=null) {
 				reader.close();
@@ -507,7 +604,34 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 		} finally {
 			conn=null;
 		}
-		open=false;
+		if (staging!=null) {
+			staging.release();
+			staging=null;
+		}
+		analysisTdf=null;
+		archiveCalibrator=null;
+		nativeStartupFailure=null;
+		metadata=null;
+	}
+
+	/** Returns the SHA-1 of the database used to read this run, for export provenance. */
+	public String getAnalysisTdfSha1() throws IOException {
+		lifecycle.readLock().lock();
+		try {
+			ensureOpen();
+			MessageDigest digest=MessageDigest.getInstance("SHA-1");
+			try (InputStream stream=Files.newInputStream(analysisTdf)) {
+				byte[] buffer=new byte[128*1024];
+				for (int count; (count=stream.read(buffer))!=-1;) {
+					digest.update(buffer, 0, count);
+				}
+			}
+			return BaseEncoding.base16().lowerCase().encode(digest.digest());
+		} catch (NoSuchAlgorithmException failure) {
+			throw new IOException("Cannot compute SHA-1 for "+dPath, failure);
+		} finally {
+			lifecycle.readLock().unlock();
+		}
 	}
 
 	void ensureOpen() throws IOException {
@@ -535,7 +659,24 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 		return conn;
 	}
 
-	TimsReader reader() {
+	TimsReader reader() throws IOException {
+		ensureOpen();
+		TimsReader current=reader;
+		return current!=null?current:openArchiveReader();
+	}
+
+	private synchronized TimsReader openArchiveReader() throws IOException {
+		if (reader==null) {
+			if (nativeStartupFailure!=null) throw nativeStartupFailure;
+			try {
+				reader=TimsReader.open(staging.prepareNativeDirectory(), archiveCalibrator);
+			} catch (InterruptedIOException failure) {
+				throw failure;
+			} catch (IOException|RuntimeException|LinkageError failure) {
+				nativeStartupFailure=new IOException("Cannot open timsTOF archive spectra for "+dPath+": "+failure.getMessage(), failure);
+				throw nativeStartupFailure;
+			}
+		}
 		return reader;
 	}
 
@@ -596,8 +737,16 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 	 */
 	@Override
 	public Map<String, String> getMetadata() throws IOException, SQLException {
-		ensureOpen();
-		if (metadata!=null) return metadata;
+		lifecycle.readLock().lock();
+		try {
+			ensureOpen();
+			return metadata==null?fetchMetadata():metadata;
+		} finally {
+			lifecycle.readLock().unlock();
+		}
+	}
+
+	private Map<String, String> fetchMetadata() throws SQLException {
 		LinkedHashMap<String, String> out=new LinkedHashMap<>();
 
 		out.put("file.path", dPath.toAbsolutePath().toString());
@@ -788,32 +937,62 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 	/** Read MS1 precursor scans within an RT window. */
 	@Override
 	public ArrayList<PrecursorScan> getPrecursors(float rtStart, float rtEnd) throws SQLException, IOException, DataFormatException {
-		return spectrumReader.getPrecursors(rtStart, rtEnd);
+		lifecycle.readLock().lock();
+		try {
+			return spectrumReader.getPrecursors(rtStart, rtEnd);
+		} finally {
+			lifecycle.readLock().unlock();
+		}
 	}
 
 	@Override
 	public ArrayList<FragmentScan> getStripes(double targetMz, float minRT, float maxRT, boolean sqrt) throws IOException, SQLException {
-		return spectrumReader.getStripes(targetMz, minRT, maxRT, sqrt);
+		lifecycle.readLock().lock();
+		try {
+			return spectrumReader.getStripes(targetMz, minRT, maxRT, sqrt);
+		} finally {
+			lifecycle.readLock().unlock();
+		}
 	}
 
 	@Override
 	public ArrayList<FragmentScan> getStripes(Range targetMzRange, float minRT, float maxRT, final boolean sqrt) throws IOException, SQLException {
-		return spectrumReader.getStripes(targetMzRange, minRT, maxRT, sqrt);
+		lifecycle.readLock().lock();
+		try {
+			return spectrumReader.getStripes(targetMzRange, minRT, maxRT, sqrt);
+		} finally {
+			lifecycle.readLock().unlock();
+		}
 	}
 
 	@Override
 	public ArrayList<ScanSummary> getScanSummaries(float rtStart, float rtEnd) throws IOException, SQLException {
-		return spectrumReader.getScanSummaries(rtStart, rtEnd);
+		lifecycle.readLock().lock();
+		try {
+			return spectrumReader.getScanSummaries(rtStart, rtEnd);
+		} finally {
+			lifecycle.readLock().unlock();
+		}
 	}
 
 	@Override
 	public org.searlelab.msrawjava.model.AcquiredSpectrum getSpectrum(ScanSummary summary) throws IOException, SQLException, DataFormatException {
-		return spectrumReader.getSpectrum(summary);
+		lifecycle.readLock().lock();
+		try {
+			return spectrumReader.getSpectrum(summary);
+		} finally {
+			lifecycle.readLock().unlock();
+		}
 	}
 
 	@Override
 	public Pair<String[], String[]> getScanMetadata(ScanSummary summary) {
-		return spectrumReader.getScanMetadata(summary);
+		lifecycle.readLock().lock();
+		try {
+			return spectrumReader.getScanMetadata(summary);
+		} finally {
+			lifecycle.readLock().unlock();
+		}
 	}
 
 	static float accumulationTimeSeconds(double accumulationMs) {
@@ -837,9 +1016,7 @@ public class BrukerTIMSFile implements StripeFileInterface, StructuredMetadataPr
 	}
 
 	/**
-	 * for testing only!
-	 * 
-	 * @return
+	 * Test accessor for the current native reader. An archived run has no native reader until spectral access.
 	 */
 	public TimsReader getReader() {
 		return reader;

@@ -1,5 +1,6 @@
 package org.searlelab.msrawjava.io;
 
+import java.nio.file.Path;
 import java.util.Optional;
 
 import org.searlelab.msrawjava.API;
@@ -16,9 +17,10 @@ public final class ConversionOptions {
 	private final Optional<Double> precursorMarginSize;
 	private final MassTolerance demuxTolerance;
 	private final DemuxConfig demuxConfig;
+	private final Path timsStagingDirectory;
 
 	ConversionOptions(OutputType outputType, float minimumMS1Intensity, float minimumMS2Intensity, Optional<Boolean> demultiplex,
-			Optional<Double> precursorMarginSize, MassTolerance demuxTolerance, DemuxConfig demuxConfig) {
+			Optional<Double> precursorMarginSize, MassTolerance demuxTolerance, DemuxConfig demuxConfig, Path timsStagingDirectory) {
 		this.outputType=outputType;
 		this.minimumMS1Intensity=minimumMS1Intensity;
 		this.minimumMS2Intensity=minimumMS2Intensity;
@@ -26,6 +28,7 @@ public final class ConversionOptions {
 		this.precursorMarginSize=precursorMarginSize;
 		this.demuxTolerance=demuxTolerance;
 		this.demuxConfig=demuxConfig;
+		this.timsStagingDirectory=timsStagingDirectory;
 	}
 
 	@API(status = API.Status.STABLE, since = "v26.7.31")
@@ -47,4 +50,6 @@ public final class ConversionOptions {
 	public MassTolerance getDemuxTolerance() { return demuxTolerance; }
 	@API(status = API.Status.STABLE, since = "v26.7.31")
 	public DemuxConfig getDemuxConfig() { return demuxConfig; }
+	@API(status = API.Status.EXPERIMENTAL, since = "v26.12.06")
+	public Path getTimsStagingDirectory() { return timsStagingDirectory; }
 }

@@ -181,8 +181,9 @@ class BrukerTimsSpectrumReader {
 						final double isoLo=isoMz-0.5*isoW;
 						final double isoHi=isoMz+0.5*isoW;
 
+						TimsReader reader=owner.reader();
 						try {
-							Triplet<double[], float[], int[]> triplet=owner.reader().readRawFrameAndCalibrate(frameId-1, scanLo, scanHi, t1);
+							Triplet<double[], float[], int[]> triplet=reader.readRawFrameAndCalibrate(frameId-1, scanLo, scanHi, t1);
 							if (triplet==null||triplet.x.length==0) continue;
 
 							// Optionally sqrt intensities
@@ -425,8 +426,9 @@ class BrukerTimsSpectrumReader {
 						double isoLo=isoMz-0.5*isoW;
 						double isoHi=isoMz+0.5*isoW;
 
+						TimsReader reader=owner.reader();
 						try {
-							Triplet<double[], float[], int[]> triplet=owner.reader().readRawFrameAndCalibrate(frameId-1, scanLo, scanHi, t1);
+							Triplet<double[], float[], int[]> triplet=reader.readRawFrameAndCalibrate(frameId-1, scanLo, scanHi, t1);
 							if (triplet==null||triplet.x.length==0) continue;
 
 							// Optionally sqrt intensities
@@ -691,7 +693,8 @@ class BrukerTimsSpectrumReader {
 		return "frame="+frameId+" scanStart="+scanStart+" scanEnd="+scanEnd;
 	}
 
-	private ArrayList<FragmentScan> extractDIASpectra(ArrayList<Meta> metas, final boolean sqrt, double scanWindowLower, double scanWindowUpper) {
+	private ArrayList<FragmentScan> extractDIASpectra(ArrayList<Meta> metas, final boolean sqrt, double scanWindowLower, double scanWindowUpper)
+			throws IOException {
 		ArrayList<FragmentScan> out=new ArrayList<>();
 		// For each frame, emit one FragmentScan per window using IM scan bounds if present
 		for (Meta m : metas) {
@@ -704,8 +707,9 @@ class BrukerTimsSpectrumReader {
 				double isoH=realCenter+0.5*w.width;
 				Range trimmed=RawFileStructureTools.trimRange(new Range(isoL, isoH), owner.getPrecursorMarginSize());
 
+				TimsReader reader=owner.reader();
 				try {
-					Triplet<double[], float[], int[]> triplet=owner.reader().readRawFrameAndCalibrate(m.frameId-1, w.scanLo, w.scanHi, m.t1);
+					Triplet<double[], float[], int[]> triplet=reader.readRawFrameAndCalibrate(m.frameId-1, w.scanLo, w.scanHi, m.t1);
 
 					// Build a stable id and names
 					final int scanID=m.frameId*100+w.windowGroup; // simple monotone id

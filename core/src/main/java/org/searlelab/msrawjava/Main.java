@@ -46,11 +46,11 @@ import picocli.CommandLine.Model.CommandSpec;
 public class Main {
 	static final String CLI_ABOUT_TEXT_WITH_THERMO=
 			"MSRawJava is a command-line tool and Java library for focused, cross-platform mass spectrometry raw-file reading and conversion. "
-					+"It supports Thermo .raw, Bruker timsTOF .d, EncyclopeDIA .dia, and mzML inputs, with export to .dia, .mgf, and mzML.\n"
+					+"It supports Thermo .raw, Bruker timsTOF .d and .d.zip, EncyclopeDIA .dia, and mzML inputs, with export to .dia, .mgf, and mzML.\n"
 					+"RawFileReader reading tool. Copyright \u00a9 2016 by Thermo Fisher Scientific, Inc. All rights reserved.";
 	static final String CLI_ABOUT_TEXT_WITHOUT_THERMO=
 			"MSRawJava is a command-line tool and Java library for focused, cross-platform mass spectrometry raw-file reading and conversion. "
-					+"This package does not include Thermo .raw reading support. It supports Bruker timsTOF .d, EncyclopeDIA .dia, and mzML inputs, "
+					+"This package does not include Thermo .raw reading support. It supports Bruker timsTOF .d and .d.zip, EncyclopeDIA .dia, and mzML inputs, "
 					+"with export to .dia, .mgf, and mzML.";
 
 	/** Main CLI entry point for raw file conversion. */
@@ -69,6 +69,10 @@ public class Main {
 	 */
 	@Deprecated
 	public static void convertKnownFiles(ConversionParameters params) throws Exception {
+		convertKnownFiles(params, null);
+	}
+
+	private static void convertKnownFiles(ConversionParameters params, Path timsStagingDirectory) throws Exception {
 		VendorFiles files=new VendorFiles();
 		for (File f : params.getFileList()) {
 			if (f.exists()&&f.canRead()) {
@@ -81,14 +85,15 @@ public class Main {
 			return;
 		}
 		List<ConversionStatus> statuses=new ArrayList<>();
-		statuses.addAll(convertDiscovered(files.getThermoFiles(), VendorFile.THERMO, params));
-		statuses.addAll(convertDiscovered(files.getBrukerDirs(), VendorFile.BRUKER, params));
-		statuses.addAll(convertDiscovered(files.getDiaFiles(), VendorFile.ENCYCLOPEDIA, params));
-		statuses.addAll(convertDiscovered(files.getMzmlFiles(), VendorFile.MZML, params));
+		statuses.addAll(convertDiscovered(files.getThermoFiles(), VendorFile.THERMO, params, timsStagingDirectory));
+		statuses.addAll(convertDiscovered(files.getBrukerDirs(), VendorFile.BRUKER, params, timsStagingDirectory));
+		statuses.addAll(convertDiscovered(files.getDiaFiles(), VendorFile.ENCYCLOPEDIA, params, timsStagingDirectory));
+		statuses.addAll(convertDiscovered(files.getMzmlFiles(), VendorFile.MZML, params, timsStagingDirectory));
 		if (statuses.contains(ConversionStatus.CANCELED)) Logger.logLine("One or more conversions were canceled.");
 	}
 
-	private static List<ConversionStatus> convertDiscovered(List<Path> paths, VendorFile vendor, ConversionParameters params) throws Exception {
+	private static List<ConversionStatus> convertDiscovered(List<Path> paths, VendorFile vendor, ConversionParameters params,
+			Path timsStagingDirectory) throws Exception {
 		List<ConversionStatus> statuses=new ArrayList<>();
 		if (paths.isEmpty()) return statuses;
 		Logger.logLine("Found "+paths.size()+" total "+vendor.getDisplayName()+" files");
@@ -111,7 +116,8 @@ public class Main {
 					ConversionOptions options=ConversionOptions.builder().outputType(params.getOutType())
 							.minimumMS1Intensity(params.getMinimumMS1Intensity()).minimumMS2Intensity(params.getMinimumMS2Intensity())
 							.demultiplex(params.getDemultiplex()).precursorMarginSize(params.getPrecursorMarginSize())
-							.demuxTolerance(params.getDemuxTolerance()).demuxConfig(params.getDemuxConfig()).build();
+							.demuxTolerance(params.getDemuxTolerance()).demuxConfig(params.getDemuxConfig())
+							.timsStagingDirectory(timsStagingDirectory).build();
 					ConversionRequest request=params.getOutputFilePathOverride()==null
 							?ConversionRequest.toDirectory(path, params.getOutputDirPath(), null, options, indicator)
 							:ConversionRequest.toPath(path, params.getOutputFilePathOverride(), null, options, indicator);
@@ -154,7 +160,7 @@ public class Main {
 		@Spec
 		private CommandSpec spec;
 
-		@Parameters(arity="0..*", paramLabel="PATHS", description="Input files or directories containing Thermo .raw or Bruker .d files (EncyclopeDIA .dia when --discoverDIAFiles is set, mzML when --discoverMzMLFiles is set).")
+		@Parameters(arity="0..*", paramLabel="PATHS", description="Input files or directories containing Thermo .raw or Bruker .d directories or .d.zip archives (EncyclopeDIA .dia when --discoverDIAFiles is set, mzML when --discoverMzMLFiles is set).")
 		private List<File> paths=new ArrayList<>();
 
 		@Option(names="--about", description="Print a short description and third-party reader notice, then exit.")
@@ -165,6 +171,9 @@ public class Main {
 
 		@Option(names= {"-o", "--output"}, paramLabel="DIR", description="Output directory (default: same directory as input).")
 		private Path outputDirPath;
+
+		@Option(names="--tims-staging-dir", paramLabel="DIR", description="Temporary extraction directory for Bruker .d.zip inputs.")
+		private Path timsStagingDirectory;
 
 		@Option(names="--log-file", paramLabel="FILE", description="Write logs to a file (overwrites on each run).")
 		private Path logFilePath;
@@ -236,7 +245,7 @@ public class Main {
 				Logger.logLine("Found "+params.getFileList().size()+" starting paths, export format: "+params.getOutType());
 			}
 			try {
-				convertKnownFiles(params);
+				convertKnownFiles(params, timsStagingDirectory);
 				Logger.logLine("Finished processing, bye!");
 			} finally {
 				Logger.close();

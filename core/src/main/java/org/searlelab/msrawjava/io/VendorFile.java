@@ -42,7 +42,7 @@ public enum VendorFile {
 	public boolean matchesName(String name) {
 		if (name==null) return false;
 		String lower=name.toLowerCase(Locale.ROOT);
-		return lower.endsWith(extension);
+		return lower.endsWith(extension)||(this==BRUKER&&isBrukerArchiveName(name));
 	}
 
 	public boolean matchesPath(Path path) {
@@ -51,7 +51,7 @@ public enum VendorFile {
 		if (fileName==null) return false;
 		String name=fileName.toString();
 		if (directoryBundle) {
-			return Files.isDirectory(path)&&matchesName(name);
+			return isBrukerArchiveName(name)?Files.isRegularFile(path):Files.isDirectory(path)&&matchesName(name);
 		}
 		return Files.isRegularFile(path)&&matchesName(name);
 	}
@@ -78,6 +78,10 @@ public enum VendorFile {
 
 	public static boolean isThermoFile(Path root) {
 		return VendorFile.THERMO.matchesPath(root);
+	}
+
+	public static boolean isBrukerArchiveName(String name) {
+		return name!=null&&name.toLowerCase(Locale.ROOT).endsWith(".d.zip");
 	}
 
 	public static boolean isDotDFile(Path root) {

@@ -1,5 +1,6 @@
 package org.searlelab.msrawjava.io;
 
+import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -22,6 +23,7 @@ public final class ConversionOptionsBuilder {
 	private Optional<Boolean> demultiplex=Optional.empty();
 	private Optional<Double> precursorMarginSize=Optional.empty();
 	private MassTolerance demuxTolerance=new PPMMassTolerance(10.0);
+	private Path timsStagingDirectory;
 	private DemuxConfig demuxConfig=new DemuxConfig();
 
 	@API(status = API.Status.STABLE, since = "v26.7.31")
@@ -43,6 +45,9 @@ public final class ConversionOptionsBuilder {
 	@API(status = API.Status.STABLE, since = "v26.7.31")
 	public ConversionOptionsBuilder demuxConfig(DemuxConfig value) { demuxConfig=Objects.requireNonNull(value, "demuxConfig"); return this; }
 
+	@API(status = API.Status.EXPERIMENTAL, since = "v26.12.06")
+	public ConversionOptionsBuilder timsStagingDirectory(Path value) { timsStagingDirectory=value; return this; }
+
 	@API(status = API.Status.STABLE, since = "v26.7.31")
 	public ConversionOptions build() {
 		if (!Float.isFinite(minimumMS1Intensity)||minimumMS1Intensity<0f) throw new IllegalArgumentException("minimumMS1Intensity must be finite and nonnegative");
@@ -50,6 +55,6 @@ public final class ConversionOptionsBuilder {
 		if (precursorMarginSize.isPresent()&&(!Double.isFinite(precursorMarginSize.get())||precursorMarginSize.get()<0d)) {
 			throw new IllegalArgumentException("precursorMarginSize must be finite and nonnegative");
 		}
-		return new ConversionOptions(outputType, minimumMS1Intensity, minimumMS2Intensity, demultiplex, precursorMarginSize, demuxTolerance, demuxConfig);
+		return new ConversionOptions(outputType, minimumMS1Intensity, minimumMS2Intensity, demultiplex, precursorMarginSize, demuxTolerance, demuxConfig, timsStagingDirectory);
 	}
 }

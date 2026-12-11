@@ -52,6 +52,7 @@ public class MZMLOutputFile implements OutputSpectrumFile {
 
 	private String sourcePath=null;
 	private String sourceName=null;
+	private String brukerSourceChecksum;
 
 	@Override
 	public String getFileExtension() {
@@ -163,6 +164,10 @@ public class MZMLOutputFile implements OutputSpectrumFile {
 		headerWritten=true;
 	}
 
+	void setBrukerSourceChecksum(String checksum) {
+		brukerSourceChecksum=checksum;
+	}
+
 	private void writeFileDescription() throws IOException {
 		out.write("  <fileDescription>\n");
 		out.write("    <fileContent>\n");
@@ -173,11 +178,9 @@ public class MZMLOutputFile implements OutputSpectrumFile {
 		out.write("    <sourceFileList count=\"1\">\n");
 		String srcId="SRC1";
 		String srcName=(sourceName!=null?sourceName:"source");
-		if (srcName.endsWith(".d")) {
-			// hack to use tdf
-			srcName="Analysis.tdf";
-		}
-		String srcLoc=(sourcePath!=null?"file://"+escapeXml(sourcePath):"file:///");
+		boolean bruker=VendorFile.BRUKER.matchesName(srcName);
+		if (bruker) srcName="analysis.tdf";
+		String srcLoc=sourcePath==null?"file:///":escapeXml(bruker?Path.of(sourcePath).toUri().toASCIIString():"file://"+sourcePath);
 		out.write("      <sourceFile id=\""+srcId+"\" name=\""+escapeXml(srcName)+"\" location=\""+srcLoc+"\">\n");
 		out.write("        <cvParam cvRef=\"MS\" accession=\""+CV_SCAN_NUMBER_NATIVE_ID+"\" name=\"scan number only nativeID format\" value=\"\"/>\n");
 
@@ -185,13 +188,13 @@ public class MZMLOutputFile implements OutputSpectrumFile {
 		String formatName=cvName(formatAcc);
 		out.write("        <cvParam cvRef=\"MS\" accession=\""+formatAcc+"\" name=\""+formatName+"\" value=\"\"/>\n");
 
-		// SHA-1 checksum
-		String sha1=null;
-		if (sourcePath!=null) {
-			if (sourcePath.endsWith(".d")) {
-				// hack to use tdf
-				sha1=computeSHA1Safe(sourcePath+File.separator+"Analysis.tdf");
-			} else {
+		String sha1=brukerSourceChecksum;
+		if (sha1==null&&sourcePath!=null) {
+			if (bruker&&Files.isDirectory(Path.of(sourcePath))) {
+				Path tdf=Path.of(sourcePath, "analysis.tdf");
+				if (!Files.isRegularFile(tdf)) tdf=Path.of(sourcePath, "Analysis.tdf");
+				sha1=computeSHA1Safe(tdf.toString());
+			} else if (!bruker) {
 				sha1=computeSHA1Safe(sourcePath);
 			}
 		}

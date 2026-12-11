@@ -113,6 +113,12 @@ class APIAnnotationTest {
 	}
 
 	@Test
+	void timsStagingOptionsAreExperimentalSinceTheirIntroduction() {
+		assertExperimentalMethod(ConversionOptionsBuilder.class, "timsStagingDirectory", "v26.12.06", Path.class);
+		assertExperimentalMethod(ConversionOptions.class, "getTimsStagingDirectory", "v26.12.06");
+	}
+
+	@Test
 	void readerAndLifecycleDeclarationsAreStable() {
 		assertStable(StripeFileInterface.class);
 		assertStable(StripeFileSource.class);

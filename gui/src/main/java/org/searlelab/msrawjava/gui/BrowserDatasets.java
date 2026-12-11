@@ -16,7 +16,8 @@ final class BrowserDatasets {
 	private BrowserDatasets() {}
 
 	static boolean isBrukerBundle(Path path) {
-		return VendorFile.BRUKER.matchesPath(path)&&Files.isRegularFile(path.resolve("analysis.tdf"));
+		return VendorFile.BRUKER.matchesPath(path)
+				&&(Files.isRegularFile(path)||Files.isRegularFile(path.resolve("analysis.tdf")));
 	}
 
 	static boolean isDataset(Path path) {

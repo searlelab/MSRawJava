@@ -2,6 +2,8 @@ package org.searlelab.msrawjava.io.tims;
 
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 
 import org.searlelab.msrawjava.exceptions.TdfFormatException;
 import org.searlelab.msrawjava.io.utils.Triplet;
@@ -14,6 +16,8 @@ import org.searlelab.msrawjava.io.utils.Triplet;
  */
 public final class TimsReader implements AutoCloseable {
 	private final long datasetHandle;
+	private final ReentrantReadWriteLock nativeLifecycle=new ReentrantReadWriteLock();
+	private boolean closed;
 	private final Optional<MzCalibrator> calibrator;
 
 	private TimsReader(long datasetHandle, Optional<MzCalibrator> calibrator) {
@@ -32,7 +36,7 @@ public final class TimsReader implements AutoCloseable {
 	}
 
 	public Triplet<double[], float[], int[]> readFrame(int frameId) {
-		Object res=TimsNative.readRawFrame(this.datasetHandle, frameId);
+		Object res=readNative(() -> TimsNative.readRawFrame(this.datasetHandle, frameId));
 		if (res==null) return null;
 		Object[] arr=(Object[])res;
 
@@ -50,7 +54,7 @@ public final class TimsReader implements AutoCloseable {
 
 	public Triplet<double[], float[], int[]> readFrameWithRange(int frameId, int scanLoInclusive, int scanHiInclusive) {
 		try {
-			Object res=TimsNative.readRawFrameRange(this.datasetHandle, frameId, scanLoInclusive, scanHiInclusive);
+			Object res=readNative(() -> TimsNative.readRawFrameRange(this.datasetHandle, frameId, scanLoInclusive, scanHiInclusive));
 
 			if (res==null) return null;
 			Object[] arr=(Object[])res;
@@ -76,7 +80,7 @@ public final class TimsReader implements AutoCloseable {
 		}
 
 		try {
-			Object res=TimsNative.readRawFrameTofIntRange(this.datasetHandle, frameId, scanLoInclusive, scanHiInclusive);
+			Object res=readNative(() -> TimsNative.readRawFrameTofIntRange(this.datasetHandle, frameId, scanLoInclusive, scanHiInclusive));
 
 			if (res==null) return null;
 			Object[] raw=(Object[])res;
@@ -147,8 +151,25 @@ public final class TimsReader implements AutoCloseable {
 		return r[0];
 	}
 
+	private Object readNative(Supplier<Object> operation) {
+		nativeLifecycle.readLock().lock();
+		try {
+			if (closed) throw new IllegalStateException("TIMS reader is closed");
+			return operation.get();
+		} finally {
+			nativeLifecycle.readLock().unlock();
+		}
+	}
+
 	@Override
 	public void close() {
-		TimsNative.closeDataset(datasetHandle);
+		nativeLifecycle.writeLock().lock();
+		try {
+			if (closed) return;
+			closed=true;
+			TimsNative.closeDataset(datasetHandle);
+		} finally {
+			nativeLifecycle.writeLock().unlock();
+		}
 	}
 }

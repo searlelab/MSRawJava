@@ -96,7 +96,7 @@ public class RawFileConverters {
 
 			outFile.addMetadata(rawFile.getMetadata());
 			writeConversionParameterMetadata(outFile, params);
-			outFile.setFileName(originalFileName, rawFile.getFile().getAbsolutePath());
+			setSourceFile(outFile, rawFile, originalFileName, rawFile.getFile().getAbsolutePath());
 			outFile.setRanges(new HashMap<Range, WindowData>(rawFile.getRanges()));
 			applyStructuredMetadata(rawFile, outFile);
 
@@ -212,7 +212,7 @@ public class RawFileConverters {
 
 			outFile.addMetadata(rawFile.getMetadata());
 			writeConversionParameterMetadata(outFile, params);
-			outFile.setFileName(originalFileName, rawFile.getFile().getAbsolutePath());
+			setSourceFile(outFile, rawFile, originalFileName, rawFile.getFile().getAbsolutePath());
 			applyStructuredMetadata(rawFile, outFile);
 
 			ArrayList<Range> acquiredWindows=new ArrayList<>(ranges.keySet());
@@ -445,10 +445,16 @@ public class RawFileConverters {
 
 	static boolean writeTimsInternal(ProcessingThreadPool pool, Path timsFilePath, Path outputDirPath, ConversionSettings params, ProgressIndicator progress)
 			throws Exception {
+		try (BrukerTIMSFile timsFile=new BrukerTIMSFile()) {
+			timsFile.openFile(timsFilePath, params.getTimsStagingDirectory());
+			return writeOpenedTims(pool, timsFilePath, outputDirPath, params, progress, timsFile);
+		}
+	}
+
+	private static boolean writeOpenedTims(ProcessingThreadPool pool, Path timsFilePath, Path outputDirPath, ConversionSettings params,
+			ProgressIndicator progress, BrukerTIMSFile timsFile) throws Exception {
 		float minimumMS1Intensity=params.getMinimumMS1Intensity();
 		float minimumMS2Intensity=params.getMinimumMS2Intensity();
-		BrukerTIMSFile timsFile=new BrukerTIMSFile();
-		timsFile.openFile(timsFilePath);
 		if (params.getPrecursorMarginSize().isPresent()) {
 			timsFile.setPrecursorMarginSize(params.getPrecursorMarginSize().get());
 		}
@@ -469,13 +475,13 @@ public class RawFileConverters {
 		List<CompletableFuture<Void>> writeFutures=new ArrayList<>();
 		AtomicReference<Throwable> firstWriteError=new AtomicReference<>();
 
-		outFile.setRanges(new HashMap<Range, WindowData>(timsFile.getRanges()));
-		outFile.addMetadata(timsFile.getMetadata());
-		writeConversionParameterMetadata(outFile, params);
-		outFile.setFileName(originalFileName, timsFilePath.toString());
-		applyStructuredMetadata(timsFile, outFile);
-
 		try {
+			outFile.setRanges(new HashMap<Range, WindowData>(timsFile.getRanges()));
+			outFile.addMetadata(timsFile.getMetadata());
+			writeConversionParameterMetadata(outFile, params);
+			setSourceFile(outFile, timsFile, originalFileName, timsFilePath.toString());
+			applyStructuredMetadata(timsFile, outFile);
+
 			int scanNumber=1;
 			float gradientLength=timsFile.getGradientLength();
 			int sections=NUMBER_OF_REPORTING_SECTIONS;
@@ -484,6 +490,7 @@ public class RawFileConverters {
 			double totalPrecursorTic=0.0;
 
 			for (int i=0; i<sections; i++) {
+				if (progress.isCanceled()) return false;
 				boolean lastSection=i==sections-1;
 				float stop=lastSection?Float.MAX_VALUE:start+sectionTime;
 				float queryStop=sectionQueryStop(stop, lastSection);
@@ -596,8 +603,7 @@ public class RawFileConverters {
 
 			return true;
 		} finally {
-
-			timsFile.close();
+			writer.shutdownNow();
 			outFile.close();
 		}
 	}
@@ -692,6 +698,13 @@ public class RawFileConverters {
 				Logger.errorException(t);
 			}
 		}
+	}
+
+	private static void setSourceFile(OutputSpectrumFile outFile, StripeFileInterface rawFile, String name, String path) throws IOException, SQLException {
+		if (outFile instanceof MZMLOutputFile&&rawFile instanceof BrukerTIMSFile) {
+			((MZMLOutputFile)outFile).setBrukerSourceChecksum(((BrukerTIMSFile)rawFile).getAnalysisTdfSha1());
+		}
+		outFile.setFileName(name, path);
 	}
 
 	private static void applyStructuredMetadata(StripeFileInterface rawFile, OutputSpectrumFile outFile) throws Exception {

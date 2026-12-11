@@ -105,14 +105,20 @@ final class DirectorySummaryRow implements Comparable<DirectorySummaryRow> {
 		Date modified=null;
 		try {
 			modified=new Date(Files.getLastModifiedTime(p).toMillis());
-			size=Files.walk(p).filter(Files::isRegularFile).mapToLong(f -> {
-				try {
-					return Files.size(f);
-				} catch (IOException e) {
-					Logger.errorLine("Error getting size of file "+f+": "+e.getMessage());
-					return 0L;
+			if (Files.isRegularFile(p)) {
+				size=Files.size(p);
+			} else {
+				try (var contents=Files.walk(p)) {
+					size=contents.filter(Files::isRegularFile).mapToLong(f -> {
+						try {
+							return Files.size(f);
+						} catch (IOException e) {
+							Logger.errorLine("Error getting size of file "+f+": "+e.getMessage());
+							return 0L;
+						}
+					}).sum();
 				}
-			}).sum();
+			}
 		} catch (IOException e) {
 			Logger.errorException(e);
 			size=0;

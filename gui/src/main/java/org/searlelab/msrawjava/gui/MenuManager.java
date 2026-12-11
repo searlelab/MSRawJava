@@ -272,7 +272,7 @@ public final class MenuManager {
 
 			@Override
 			public String getDescription() {
-				return label+" ("+vendors.stream().map(vendor -> "*"+vendor.getExtension()).collect(java.util.stream.Collectors.joining(", "))+")";
+				return label+" ("+vendors.stream().map(vendor -> vendor==VendorFile.BRUKER?"*.d, *.d.zip":"*"+vendor.getExtension()).collect(java.util.stream.Collectors.joining(", "))+")";
 			}
 		};
 	}
