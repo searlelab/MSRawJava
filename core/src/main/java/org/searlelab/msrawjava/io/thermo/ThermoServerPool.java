@@ -17,6 +17,7 @@ import org.searlelab.msrawjava.logging.Logger;
 /**
  * ThermoServerPool provides a synchronized way to access a single GrpcServerLauncher instance, lazily starting
  * the local Thermo server on first use and exposing its listening port to clients.
+ * If the owned child exits, the next startup request installs a single shared replacement.
  */
 public final class ThermoServerPool {
 	private static final int MAX_START_ATTEMPTS=3;
@@ -44,7 +45,7 @@ public final class ThermoServerPool {
 	private ThermoServerPool() {
 	}
 
-	/** Lazily start the Thermo server in the background (idempotent). The future fails if the JVM is shutting down. */
+	/** Lazily start or replace an exited Thermo server in the background. The future fails during JVM shutdown. */
 	@API(status = API.Status.STABLE, since = "v26.7.31")
 	public static CompletableFuture<Integer> startAsync() {
 		return startAsync(limit -> new GrpcServerLauncher(GrpcServerLauncher.pickFreePort(), limit));
@@ -54,7 +55,9 @@ public final class ThermoServerPool {
 		if (jvmShuttingDown) {
 			return CompletableFuture.failedFuture(new IOException("Cannot start Thermo server during JVM shutdown"));
 		}
-		if (launcherFuture==null||launcherFuture.isCompletedExceptionally()||launcherFuture.isCancelled()) {
+		GrpcServerLauncher completed=completedLauncher(launcherFuture);
+		OptionalInt exitCode=completed==null?OptionalInt.empty():completed.exitCodeIfExited();
+		if (launcherFuture==null||launcherFuture.isCompletedExceptionally()||exitCode.isPresent()) {
 			if (!shutdownHookRegistered) {
 				try {
 					Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(true), "MSRawJava-thermo-shutdown"));
@@ -69,6 +72,12 @@ public final class ThermoServerPool {
 			launcherFuture=future;
 			EXEC.execute(() -> {
 				try {
+					if (exitCode.isPresent()) {
+						// Keep the old launcher reachable from shutdown until its work directory is removed.
+						closeLauncher(completed);
+						if (launcherFuture!=future) throw new CancellationException();
+						Logger.logLine("Thermo server: process exited (code "+exitCode.getAsInt()+"); starting replacement");
+					}
 					GrpcServerLauncher launcher=launch(future, threadLimit, factory);
 					if (launcherFuture!=future||!future.complete(launcher)) launcher.close();
 				} catch (Exception | Error e) {
@@ -91,15 +100,12 @@ public final class ThermoServerPool {
 						activeLauncher=launcher;
 					}
 					launcher.start();
+					OptionalInt exitCode=launcher.exitCodeIfExited();
+					if (exitCode.isPresent()) throw new IOException("Thermo server exited early with code "+exitCode.getAsInt());
 					ready=true;
 					return launcher;
 				} finally {
-					if (!ready) {
-						launcher.close();
-						synchronized (ThermoServerPool.class) {
-							if (activeLauncher==launcher) activeLauncher=null;
-						}
-					}
+					if (!ready) closeLauncher(launcher);
 				}
 			} catch (Exception e) {
 				if (launcherFuture!=future) throw new CancellationException();
@@ -114,6 +120,13 @@ public final class ThermoServerPool {
 			}
 		}
 		throw new CancellationException();
+	}
+
+	private static void closeLauncher(GrpcServerLauncher launcher) {
+		launcher.close();
+		synchronized (ThermoServerPool.class) {
+			if (activeLauncher==launcher) activeLauncher=null;
+		}
 	}
 
 	public static synchronized void setProcessingThreadLimit(Integer threadLimit) {
@@ -132,8 +145,12 @@ public final class ThermoServerPool {
 
 	/** blocking call with a sensible timeout. */
 	public static int port() throws IOException, InterruptedException {
+		return awaitPort(startAsync());
+	}
+
+	private static int awaitPort(CompletableFuture<Integer> startup) throws IOException, InterruptedException {
 		try {
-			return port(DEFAULT_START_TIMEOUT);
+			return awaitPort(startup, DEFAULT_START_TIMEOUT);
 		} catch (TimeoutException e) {
 			throw new IOException("Timed out waiting for Thermo server to start.", e);
 		}
@@ -141,9 +158,13 @@ public final class ThermoServerPool {
 
 	/** Block for readiness with an explicit timeout. */
 	public static int port(Duration timeout) throws IOException, InterruptedException, TimeoutException {
-		CompletableFuture<Integer> f=startAsync();
+		return awaitPort(startAsync(), timeout);
+	}
+
+	private static int awaitPort(CompletableFuture<Integer> startup, Duration timeout)
+			throws IOException, InterruptedException, TimeoutException {
 		try {
-			return f.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+			return startup.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
 		} catch (ExecutionException ex) {
 			Throwable cause=ex.getCause();
 			if (cause instanceof IOException) throw (IOException)cause;
@@ -156,16 +177,40 @@ public final class ThermoServerPool {
 		}
 	}
 
+	/**
+	 * Waits for the Thermo server used by a standalone conversion. Returns a cleanup handle only if this call starts an
+	 * unused pool. A prior startup request retains the shared lifecycle and thread limit, even if its child has exited.
+	 */
+	public static AutoCloseable startForConversion(Integer threadLimit) throws IOException, InterruptedException {
+		CompletableFuture<Integer> startup;
+		CompletableFuture<GrpcServerLauncher> ownedStartup;
+		synchronized (ThermoServerPool.class) {
+			boolean ownsStartup=launcherFuture==null;
+			if (ownsStartup) setProcessingThreadLimit(threadLimit);
+			startup=startAsync();
+			ownedStartup=ownsStartup?launcherFuture:null;
+		}
+		boolean ready=false;
+		try {
+			awaitPort(startup);
+			ready=true;
+			return ownedStartup==null?null:() -> shutdown(false, ownedStartup);
+		} finally {
+			if (!ready&&ownedStartup!=null) shutdown(false, ownedStartup);
+		}
+	}
+
 	/** Non-blocking peek: returns a port if ready, otherwise empty. */
 	public static OptionalInt portIfReady() {
 		CompletableFuture<GrpcServerLauncher> f=launcherFuture;
-		if (f==null||!f.isDone()||f.isCompletedExceptionally()||f.isCancelled()) {
-			return OptionalInt.empty();
-		}
+		GrpcServerLauncher launcher=completedLauncher(f);
+		if (launcher==null||launcher.exitCodeIfExited().isPresent()||f!=launcherFuture) return OptionalInt.empty();
+		return OptionalInt.of(launcher.port());
+	}
 
-		GrpcServerLauncher l=f.getNow(null);
-		if (l==null) return OptionalInt.empty(); // defensive
-		return OptionalInt.of(l.port());
+	private static GrpcServerLauncher completedLauncher(CompletableFuture<GrpcServerLauncher> future) {
+		if (future==null||!future.isDone()||future.isCompletedExceptionally()) return null;
+		return future.getNow(null);
 	}
 
 	/** Whether startup has begun but not yet finished. */
@@ -186,8 +231,13 @@ public final class ThermoServerPool {
 	}
 
 	private static void shutdown(boolean jvmShutdown) {
+		shutdown(jvmShutdown, null);
+	}
+
+	private static void shutdown(boolean jvmShutdown, CompletableFuture<GrpcServerLauncher> ownedStartup) {
 		CompletableFuture<GrpcServerLauncher> future;
 		synchronized (ThermoServerPool.class) {
+			if (ownedStartup!=null&&launcherFuture!=ownedStartup) return;
 			if (jvmShutdown) jvmShuttingDown=true;
 			future=launcherFuture;
 			launcherFuture=null;

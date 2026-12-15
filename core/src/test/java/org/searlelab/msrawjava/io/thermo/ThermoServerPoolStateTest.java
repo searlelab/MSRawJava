@@ -7,7 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -21,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -81,6 +85,97 @@ class ThermoServerPoolStateTest {
 	}
 
 	@Test
+	void reusesLiveLauncherAndSharesOneReplacementAfterExit() throws Exception {
+		Path workDir=Files.createDirectory(tmp.resolve("thermo-retired"));
+		DummyProcess process=new DummyProcess();
+		GrpcServerLauncher original=allocateLauncher(45219, process, workDir);
+		setLauncherFuture(CompletableFuture.completedFuture(original));
+		setActiveLauncher(original);
+		ThermoServerPool.LauncherFactory unexpectedFactory=mock(ThermoServerPool.LauncherFactory.class);
+		assertEquals(45219, ThermoServerPool.startAsync(unexpectedFactory).get(5, TimeUnit.SECONDS));
+		assertTrue(ThermoServerPool.isReady());
+
+		process.destroyForcibly();
+		assertTrue(ThermoServerPool.portIfReady().isEmpty());
+		assertFalse(ThermoServerPool.isReady());
+		assertFalse(ThermoServerPool.isStarting());
+		assertTrue(Files.exists(workDir));
+
+		GrpcServerLauncher replacement=mock(GrpcServerLauncher.class);
+		when(replacement.port()).thenReturn(45220);
+		CountDownLatch starting=new CountDownLatch(1);
+		CountDownLatch finishStartup=new CountDownLatch(1);
+		doAnswer(invocation -> {
+			starting.countDown();
+			await(finishStartup);
+			return null;
+		}).when(replacement).start();
+		CompletableFuture<Integer> first=ThermoServerPool.startAsync(limit -> replacement);
+		CompletableFuture<Integer> second;
+		try {
+			assertTrue(starting.await(5, TimeUnit.SECONDS));
+			assertTrue(ThermoServerPool.isStarting());
+			assertFalse(Files.exists(workDir));
+			second=ThermoServerPool.startAsync(unexpectedFactory);
+		} finally {
+			finishStartup.countDown();
+		}
+		assertEquals(45220, first.get(5, TimeUnit.SECONDS));
+		assertEquals(45220, second.get(5, TimeUnit.SECONDS));
+		assertEquals(OptionalInt.of(45220), ThermoServerPool.portIfReady());
+		verifyNoInteractions(unexpectedFactory);
+		verify(replacement).start();
+	}
+
+	@Test
+	void shutdownDuringRetiredLauncherCleanupCancelsReplacement() throws Exception {
+		GrpcServerLauncher retired=mock(GrpcServerLauncher.class);
+		when(retired.exitCodeIfExited()).thenReturn(OptionalInt.of(137));
+		setLauncherFuture(CompletableFuture.completedFuture(retired));
+		setActiveLauncher(retired);
+		CountDownLatch cleanupStarted=new CountDownLatch(1);
+		AtomicInteger closeCalls=new AtomicInteger();
+		doAnswer(invocation -> {
+			if (closeCalls.incrementAndGet()==1) {
+				cleanupStarted.countDown();
+				// The mock retains close()'s monitor. Shutdown clears the future before waiting for that monitor.
+				long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+				while (ThermoServerPool.isStarting()&&System.nanoTime()-deadline<0) {
+					LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+				}
+				assertFalse(ThermoServerPool.isStarting(), "Shutdown did not clear the replacement future");
+			}
+			return null;
+		}).when(retired).close();
+
+		ThermoServerPool.LauncherFactory cancelledFactory=mock(ThermoServerPool.LauncherFactory.class);
+		CompletableFuture<Integer> cancelled=ThermoServerPool.startAsync(cancelledFactory);
+		assertTrue(cleanupStarted.await(5, TimeUnit.SECONDS));
+		ThermoServerPool.shutdown();
+		verify(retired, times(2)).close();
+		assertStartupCancelled(cancelled);
+		// A later startup runs after the cancelled task leaves the executor.
+		ThermoServerPool.startAsync(limit -> mock(GrpcServerLauncher.class)).get(5, TimeUnit.SECONDS);
+		verifyNoInteractions(cancelledFactory);
+	}
+
+	@Test
+	void retriesWhenChildExitsBeforeReadinessIsPublished() throws Exception {
+		GrpcServerLauncher exited=mock(GrpcServerLauncher.class);
+		when(exited.exitCodeIfExited()).thenReturn(OptionalInt.of(1));
+		GrpcServerLauncher replacement=mock(GrpcServerLauncher.class);
+		when(replacement.port()).thenReturn(45220);
+		AtomicInteger attempts=new AtomicInteger();
+
+		CompletableFuture<Integer> startup=ThermoServerPool.startAsync(limit -> attempts.incrementAndGet()==1?exited:replacement);
+
+		assertEquals(45220, startup.get(5, TimeUnit.SECONDS));
+		assertEquals(2, attempts.get());
+		verify(exited).close();
+		verify(replacement).start();
+	}
+
+	@Test
 	void shutdownClosesLauncherAndDeletesWorkDir() throws Exception {
 		Path workDir=tmp.resolve("thermo-work");
 		Files.createDirectories(workDir.resolve("nested"));
@@ -102,9 +197,7 @@ class ThermoServerPoolStateTest {
 		DummyProcess proc=new DummyProcess();
 		CompletableFuture<GrpcServerLauncher> future=new CompletableFuture<>();
 		setLauncherFuture(future);
-		Field field=ThermoServerPool.class.getDeclaredField("activeLauncher");
-		field.setAccessible(true);
-		field.set(null, allocateLauncher(50123, proc, workDir));
+		setActiveLauncher(allocateLauncher(50123, proc, workDir));
 
 		ThermoServerPool.shutdown();
 
@@ -263,10 +356,10 @@ class ThermoServerPoolStateTest {
 		return GrpcServerLauncher.forTest(port, proc, workDir);
 	}
 
-	private static void setField(Object target, String name, Object value) throws Exception {
-		Field field=target.getClass().getDeclaredField(name);
+	private static void setActiveLauncher(GrpcServerLauncher launcher) throws ReflectiveOperationException {
+		Field field=ThermoServerPool.class.getDeclaredField("activeLauncher");
 		field.setAccessible(true);
-		field.set(target, value);
+		field.set(null, launcher);
 	}
 
 	static class DummyProcess extends Process {

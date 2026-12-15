@@ -803,7 +803,7 @@ When no explicit output path is supplied, the facade resolves one from the input
 
 Declarations marked with `@API(status = API.Status.STABLE, since = "v26.7.31")` are part of the supported library compatibility surface for this release. `MassTolerance` and `DemuxConfig`, including their supported concrete types and builders, are intentionally included.
 
-Use `RawFileConversion.convert(request)` when the facade should own the worker pool. For a long-lived caller-owned pool, use `RawFileConversion.convert(request, pool)` with a request whose `processingThreads` value is `null`; the caller must close the pool and remains responsible for the shared Thermo server lifecycle.
+Use `RawFileConversion.convert(request)` when the facade should own the worker pool. If this call starts an unused Thermo pool, it sets the server thread limit from the request and shuts down the server it started when the conversion finishes. A replacement for an existing shared server uses the shared thread limit and stays available after the conversion. For a long-lived caller-owned pool, use `RawFileConversion.convert(request, pool)` with a request whose `processingThreads` value is `null`. The caller must close the worker pool and remains responsible for the shared Thermo server lifecycle.
 
 The older `ConversionParameters.Builder` and direct `RawFileConverters` writer entry points are retained as compatibility paths and marked `@API(status = API.Status.DEPRECATED, since = "v26.7.31")`. New library code should construct `ConversionOptions`, `ConversionRequest`, and call `RawFileConversion` instead.
 
@@ -930,11 +930,11 @@ Then run it from a terminal so any error message is visible:
 
 ### Thermo Reader Startup Issues
 
-MSForest starts the Thermo reader server automatically. If Thermo files fail to open:
+MSForest starts the Thermo reader server automatically. If the server exits between jobs, the next Thermo RAW open starts a replacement. Any Thermo RAW file that was open when the server exited must be reopened to establish a new session. If Thermo files fail to open:
 
 - Open **Help > Logging Console** and look for server startup or port messages.
 - If the GUI did not start cleanly, check the install4j `error.log` and `output.log` files next to the application launcher.
-- Restart MSForest to clear a stale server process.
+- If the server is still running but unresponsive, restart MSForest.
 - Try a local file path instead of a network-mounted path.
 - Confirm that security software is not blocking the bundled local server executable.
 

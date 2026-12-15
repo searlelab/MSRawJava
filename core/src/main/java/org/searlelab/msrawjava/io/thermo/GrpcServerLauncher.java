@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.OptionalInt;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -36,7 +37,7 @@ final class GrpcServerLauncher implements AutoCloseable {
 	private final int port;
 	private final ProcessBuilder builder;
 	private final Path workDir; // temp dir holding extracted publish tree
-	private Process proc;
+	private volatile Process proc;
 	private boolean closed;
 
 	static int pickFreePort() throws IOException {
@@ -218,6 +219,11 @@ final class GrpcServerLauncher implements AutoCloseable {
 
 	int port() {
 		return port;
+	}
+
+	OptionalInt exitCodeIfExited() {
+		Process process=proc;
+		return process==null||process.isAlive()?OptionalInt.empty():OptionalInt.of(process.exitValue());
 	}
 
 	@Override

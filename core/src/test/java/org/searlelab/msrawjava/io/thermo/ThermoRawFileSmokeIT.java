@@ -2,21 +2,33 @@ package org.searlelab.msrawjava.io.thermo;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.searlelab.msrawjava.algorithms.MatrixMath;
+import org.searlelab.msrawjava.io.ConversionOptions;
 import org.searlelab.msrawjava.io.ConversionParameters;
+import org.searlelab.msrawjava.io.ConversionRequest;
+import org.searlelab.msrawjava.io.ConversionStatus;
 import org.searlelab.msrawjava.io.OutputType;
+import org.searlelab.msrawjava.io.RawFileConversion;
 import org.searlelab.msrawjava.io.RawFileConverters;
 import org.searlelab.msrawjava.io.utils.Pair;
 import org.searlelab.msrawjava.logging.LoggingProgressIndicator;
@@ -33,6 +45,73 @@ import org.searlelab.msrawjava.threading.ProcessingThreadPool;
  */
 public class ThermoRawFileSmokeIT {
 	private static final boolean printFullReport=false;
+	private static final Path EXPLORIS_RAW=Path.of("src/test/resources/rawdata/Exploris_DIA_16mzst.raw");
+
+	@Test
+	void standaloneConversionLeavesSharedReplacementRunning(@TempDir Path output) throws Exception {
+		Integer previousThreadLimit=ThermoServerPool.getProcessingThreadLimit();
+		try {
+			ThermoServerPool.setProcessingThreadLimit(2);
+			ThermoServerPool.port();
+			ProcessHandle original=thermoChild();
+			exportExplorisMzml(output.resolve("before.mzML"));
+			assertEquals(original, thermoChild(), "Conversion should leave the live shared server running");
+
+			assertTrue(original.destroyForcibly(), "Could not terminate the Thermo child launched by this JVM");
+			original.onExit().get(10, TimeUnit.SECONDS);
+			assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+				while (ThermoServerPool.isReady()) Thread.sleep(1);
+			});
+			assertFalse(ThermoServerPool.isStarting());
+
+			exportExplorisMzml(output.resolve("after.mzML"));
+			assertTrue(ThermoServerPool.isReady(), "Conversion should leave the shared replacement running");
+			ProcessHandle replacement=thermoChild();
+			assertNotEquals(original, replacement);
+			assertEquals(2, ThermoServerPool.getProcessingThreadLimit());
+			try (ThermoRawFile reader=new ThermoRawFile()) {
+				reader.openFile(EXPLORIS_RAW);
+				assertEquals(3, reader.getPrecursors(0, Float.POSITIVE_INFINITY).size());
+				assertEquals(replacement, thermoChild(), "The next reader should use the same replacement");
+			}
+		} finally {
+			ThermoServerPool.shutdown();
+			ThermoServerPool.setProcessingThreadLimit(previousThreadLimit);
+		}
+	}
+
+	@Test
+	void standaloneConversionClosesServerItStartedFromCold(@TempDir Path output) throws Exception {
+		Integer previousThreadLimit=ThermoServerPool.getProcessingThreadLimit();
+		try {
+			exportExplorisMzml(output.resolve("cold.mzML"));
+			assertFalse(ThermoServerPool.isReady());
+			assertFalse(ThermoServerPool.isStarting());
+			assertEquals(1, ThermoServerPool.getProcessingThreadLimit());
+		} finally {
+			ThermoServerPool.shutdown();
+			ThermoServerPool.setProcessingThreadLimit(previousThreadLimit);
+		}
+	}
+
+	private static void exportExplorisMzml(Path output) throws Exception {
+		ConversionOptions options=ConversionOptions.builder().outputType(OutputType.mzML).demultiplex(false).build();
+		ConversionRequest request=ConversionRequest.toPath(EXPLORIS_RAW, output, 1, options, null);
+		assertEquals(ConversionStatus.COMPLETED, RawFileConversion.convert(request).getStatus());
+		try (Stream<String> lines=Files.lines(output)) {
+			assertEquals(117, lines.filter(line -> line.trim().startsWith("<spectrum ")).count());
+		}
+	}
+
+	private static ProcessHandle thermoChild() {
+		try (Stream<ProcessHandle> children=ProcessHandle.current().descendants()) {
+			List<ProcessHandle> matches=children.filter(child -> child.info().command().map(Path::of).map(Path::getFileName)
+					.map(Path::toString).filter(name -> "MSRaw.Thermo.Server".equals(name)||"MSRaw.Thermo.Server.exe".equalsIgnoreCase(name))
+					.isPresent()).collect(Collectors.toList());
+			assertEquals(1, matches.size(), "Expected exactly one Thermo child launched by this JVM");
+			return matches.get(0);
+		}
+	}
 
 	@Test
 	void openAndRead(@TempDir Path outDir) throws Exception {
@@ -43,12 +122,12 @@ public class ThermoRawFileSmokeIT {
 			ThermoServerPool.port();
 			System.out.println("Setup time: "+(System.currentTimeMillis()-startTime)/1000f+" sec");
 
-			testFile(Path.of("src/test/resources/rawdata/Exploris_DIA_16mzst.raw"), 3, 114);
+			testFile(EXPLORIS_RAW, 3, 114);
 			testFile(Path.of("src/test/resources/rawdata/Astral_GPFDIA_2mz.raw"), 4, 134);
 			testFile(Path.of("src/test/resources/rawdata/Stellar_DIA_4mz.raw"), 3, 375);
 			testFile(Path.of("src/test/resources/rawdata/Stellar_DDA.raw"), 3, 60);
 
-			writeRawSmokeMGF(Path.of("src/test/resources/rawdata/Exploris_DIA_16mzst.raw"), outDir);
+			writeRawSmokeMGF(EXPLORIS_RAW, outDir);
 			writeRawSmokeMZML(Path.of("src/test/resources/rawdata/Stellar_DDA.raw"), outDir);
 		} finally {
 			ThermoServerPool.shutdown();

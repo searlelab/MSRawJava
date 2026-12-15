@@ -11,12 +11,9 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.MockedConstruction;
 import org.mockito.AdditionalAnswers;
 import org.searlelab.msrawjava.io.encyclopedia.EncyclopeDIAFile;
 import org.searlelab.msrawjava.logging.LoggingProgressIndicator;
-import org.searlelab.msrawjava.io.thermo.ThermoRawFile;
-import org.searlelab.msrawjava.io.thermo.ThermoServerPool;
 import org.searlelab.msrawjava.io.tims.BrukerTIMSFile.UnsupportedTsfException;
 import org.searlelab.msrawjava.threading.ProcessingThreadPool;
 import org.mockito.MockedStatic;
@@ -279,31 +276,6 @@ class RawFileConversionTest {
 					() -> RawFileConversion.convert(source, ConversionRequest.of(output.resolve("source.dia"), options), pool));
 			assertThrows(IllegalArgumentException.class, () -> RawFileConversion.convert(Mockito.mock(StripeFileInterface.class),
 					ConversionRequest.toPath(output.resolve("source.dia"), output.resolve("output.dia"), null, options, null), pool));
-		}
-	}
-
-	@Test
-	void publicThermoConversionLeavesAnExistingServerAlive(@TempDir Path output) throws Exception {
-		Path input=Files.createFile(output.resolve("sample.raw"));
-		ConversionOptions options=ConversionOptions.builder().outputType(OutputType.mgf).build();
-		try (MockedStatic<ConversionExecutor> converters=Mockito.mockStatic(ConversionExecutor.class);
-				MockedStatic<ThermoServerPool> thermo=Mockito.mockStatic(ThermoServerPool.class);
-				MockedConstruction<ThermoRawFile> readers=Mockito.mockConstruction(ThermoRawFile.class, (reader, context) -> {
-					Mockito.doNothing().when(reader).openFile(Mockito.any(Path.class));
-					Mockito.when(reader.getRanges()).thenReturn(java.util.Collections.emptyMap());
-				}) ) {
-			thermo.when(ThermoServerPool::isReady).thenReturn(true);
-			thermo.when(ThermoServerPool::isStarting).thenReturn(false);
-			thermo.when(ThermoServerPool::port).thenReturn(12345);
-			converters.when(() -> ConversionExecutor.writeStandard(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(options), Mockito.anyBoolean(),
-					Mockito.any(), Mockito.any(), Mockito.anyBoolean())).thenReturn(true);
-
-			ConversionResult result=RawFileConversion.convert(ConversionRequest.toDirectory(input, output, 1, options, null));
-
-			assertEquals(ConversionStatus.COMPLETED, result.getStatus());
-			thermo.verify(ThermoServerPool::shutdown, Mockito.never());
-			thermo.verify(() -> ThermoServerPool.setProcessingThreadLimit(Mockito.any()), Mockito.never());
-			assertEquals(1, readers.constructed().size());
 		}
 	}
 

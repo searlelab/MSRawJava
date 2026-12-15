@@ -22,21 +22,15 @@ public final class RawFileConversion {
 	}
 
 	/**
-	 * Converts one input while owning the worker pool. ThermoServerPool is shared process state; this method only
-	 * changes its thread limit and shuts it down when this call observes that no other caller owns or is starting it.
+	 * Converts one input while owning the worker pool. This call sets the Thermo thread limit and shuts down the server
+	 * only when it starts an unused pool. A replacement for a shared server stays under the shared lifecycle.
 	 */
 	@API(status = API.Status.STABLE, since = "v26.7.31")
 	public static ConversionResult convert(ConversionRequest request) throws Exception {
 		ValidatedRequest validated=validate(request);
-		boolean ownsThermo=validated.vendor==VendorFile.THERMO&&!ThermoServerPool.isReady()&&!ThermoServerPool.isStarting();
-		if (ownsThermo) {
-			ThermoServerPool.setProcessingThreadLimit(request.getProcessingThreads());
-		}
-		try (ProcessingThreadPool pool=ProcessingThreadPool.createWithThreadLimit(request.getProcessingThreads())) {
-			if (validated.vendor==VendorFile.THERMO) ThermoServerPool.port();
+		try (AutoCloseable thermo=validated.vendor==VendorFile.THERMO?ThermoServerPool.startForConversion(request.getProcessingThreads()):null;
+				ProcessingThreadPool pool=ProcessingThreadPool.createWithThreadLimit(request.getProcessingThreads())) {
 			return convert(validated, pool);
-		} finally {
-			if (ownsThermo) ThermoServerPool.shutdown();
 		}
 	}
 

@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntFunction;
 
 import org.searlelab.msrawjava.API;
 import org.searlelab.msrawjava.io.StructuredMetadataProvider;
@@ -64,6 +65,7 @@ import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 @API(status = API.Status.STABLE, since = "v26.7.31")
 public final class ThermoRawFile implements StripeFileInterface, StructuredMetadataProvider, Closeable {
 	private static final String INVALID_INSTRUMENT_INDEX_TEXT="instrument index";
+	private final IntFunction<ManagedChannel> channelFactory;
 	private Path rawPath=null;
 	private ManagedChannel channel=null;
 	private ThermoRawServiceGrpc.ThermoRawServiceBlockingStub stub=null;
@@ -79,6 +81,11 @@ public final class ThermoRawFile implements StripeFileInterface, StructuredMetad
 
 	@API(status = API.Status.STABLE, since = "v26.7.31")
 	public ThermoRawFile() {
+		this(port -> NettyChannelBuilder.forAddress("127.0.0.1", port).usePlaintext().maxInboundMessageSize(64*1024*1024).build());
+	}
+
+	ThermoRawFile(IntFunction<ManagedChannel> channelFactory) {
+		this.channelFactory=channelFactory;
 	}
 
 	@Override
@@ -134,13 +141,14 @@ public final class ThermoRawFile implements StripeFileInterface, StructuredMetad
 			throw new RuntimeException("Error setting up Thermo file reading server", ie);
 		}
 
-		this.channel=NettyChannelBuilder.forAddress("127.0.0.1", port).usePlaintext().maxInboundMessageSize(64*1024*1024).build();
-		this.stub=ThermoRawServiceGrpc.newBlockingStub(channel);
-
+		boolean opened=false;
 		try {
+			this.channel=channelFactory.apply(port);
+			this.stub=ThermoRawServiceGrpc.newBlockingStub(channel);
 			OpenReply rep=stub.open(OpenRequest.newBuilder().setPath(rawFile.toAbsolutePath().toString())
 					.setBuildFullIndex(this.indexingMode==ThermoIndexingMode.FULL).build());
 			applyOpenReply(rawFile, rep);
+			opened=true;
 		} catch (StatusRuntimeException e) {
 			String detail=e.getStatus()!=null?e.getStatus().getDescription():e.getMessage();
 			if (detail!=null&&detail.toLowerCase(Locale.ROOT).contains(INVALID_INSTRUMENT_INDEX_TEXT)) {
@@ -148,6 +156,8 @@ public final class ThermoRawFile implements StripeFileInterface, StructuredMetad
 				throw new IOException("Unable to open Thermo RAW '"+name+"': file did not have a valid instrument index.", e);
 			}
 			throw e;
+		} finally {
+			if (!opened) close();
 		}
 	}
 

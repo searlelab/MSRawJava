@@ -4,9 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -22,6 +24,8 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.searlelab.msrawjava.io.thermo.rpc.CloseReply;
 import org.searlelab.msrawjava.io.thermo.rpc.MetadataReply;
 import org.searlelab.msrawjava.io.thermo.rpc.OpenReply;
@@ -55,6 +59,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 class ThermoRawFileStubTest {
 
 	@TempDir
@@ -334,17 +339,43 @@ class ThermoRawFileStubTest {
 		new ThermoRawFile().close();
 	}
 
-	@Test
-	void openFileThrowsWhenServerUnavailableButCoversSetup() throws Exception {
-		setLauncherFuture(allocateLauncher(1));
-		ThermoRawFile rawFile=new ThermoRawFile();
-		try {
-			rawFile.openFile(tmp.resolve("missing.raw").toFile());
-		} catch (Exception expected) {
-			assertNotNull(expected);
+	@ParameterizedTest
+	@EnumSource(value = Status.Code.class, names = {"UNAVAILABLE", "INTERNAL"})
+	void failedOpenShutsDownChannelAndAllowsReopen(Status.Code code) throws Exception {
+		int port=12345;
+		setLauncherFuture(GrpcServerLauncher.forTest(port, null, null));
+		Status failure=Status.fromCode(code).withDescription(code==Status.Code.INTERNAL?"Invalid instrument index":"Connection refused");
+		FakeManagedChannel failedChannel=new FakeManagedChannel(false);
+		failedChannel.delegate.openStatus=failure;
+		FakeManagedChannel nextChannel=new FakeManagedChannel(false);
+		Iterator<ManagedChannel> channels=List.<ManagedChannel>of(failedChannel, nextChannel).iterator();
+		Path rawPath=tmp.resolve("file.raw");
+		try (ThermoRawFile rawFile=new ThermoRawFile(assignedPort -> {
+			assertEquals(port, assignedPort);
+			return channels.next();
+		})) {
+			if (code==Status.Code.INTERNAL) {
+				IOException error=assertThrows(IOException.class, () -> rawFile.openFile(rawPath));
+				assertEquals("Unable to open Thermo RAW 'file.raw': file did not have a valid instrument index.", error.getMessage());
+				assertEquals(failure, ((StatusRuntimeException)error.getCause()).getStatus());
+			} else {
+				StatusRuntimeException error=assertThrows(StatusRuntimeException.class, () -> rawFile.openFile(rawPath));
+				assertEquals(failure, error.getStatus());
+			}
+			assertTrue(failedChannel.isShutdown());
+			assertFalse(rawFile.isOpen());
+			assertNull(rawFile.stub());
+			assertNull(rawFile.sessionId());
+			assertEquals(0, failedChannel.delegate.closeCalls);
+
+			rawFile.openFile(rawPath);
+			assertTrue(rawFile.isOpen());
+			assertEquals("session-1", rawFile.sessionId());
+			assertFalse(nextChannel.isShutdown());
 		} finally {
-			resetLauncherFuture();
+			ThermoServerPool.shutdown();
 		}
+		assertTrue(nextChannel.isShutdown());
 	}
 
 	@Test
@@ -393,20 +424,6 @@ class ThermoRawFileStubTest {
 		} catch (ReflectiveOperationException e) {
 			throw new IllegalStateException("Failed to set launcherFuture", e);
 		}
-	}
-
-	private static void resetLauncherFuture() {
-		try {
-			Field field=ThermoServerPool.class.getDeclaredField("launcherFuture");
-			field.setAccessible(true);
-			field.set(null, null);
-		} catch (ReflectiveOperationException e) {
-			throw new IllegalStateException("Failed to reset launcherFuture", e);
-		}
-	}
-
-	private static GrpcServerLauncher allocateLauncher(int port) throws Exception {
-		return GrpcServerLauncher.forTest(port, null, null);
 	}
 
 	private static final class FakeManagedChannel extends ManagedChannel {
@@ -480,6 +497,7 @@ class ThermoRawFileStubTest {
 		private int metadataCalls;
 		private int rangesCalls;
 		private int structureCalls;
+		private Status openStatus=Status.OK;
 		private Status closeStatus=Status.OK;
 		private boolean includeAnalyzers=true;
 
@@ -487,6 +505,7 @@ class ThermoRawFileStubTest {
 		public <ReqT, RespT> ClientCall<ReqT, RespT> newCall(MethodDescriptor<ReqT, RespT> method, CallOptions callOptions) {
 			String name=method.getFullMethodName();
 			if (name.endsWith("/Open")) {
+				if (!openStatus.isOk()) return FakeClientCall.failed(openStatus);
 				OpenReply reply=OpenReply.newBuilder().setSessionId("session-1").build();
 				return new FakeClientCall<>(List.of((RespT)reply));
 			}
