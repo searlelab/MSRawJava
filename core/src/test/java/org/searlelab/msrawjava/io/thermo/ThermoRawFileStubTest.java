@@ -12,7 +12,10 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Date;
@@ -20,20 +23,33 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.searlelab.msrawjava.io.thermo.rpc.CloseReply;
+import org.searlelab.msrawjava.io.thermo.rpc.CloseRequest;
 import org.searlelab.msrawjava.io.thermo.rpc.MetadataReply;
 import org.searlelab.msrawjava.io.thermo.rpc.OpenReply;
+import org.searlelab.msrawjava.io.thermo.rpc.PrecursorsRequest;
 import org.searlelab.msrawjava.io.thermo.rpc.RangesReply;
 import org.searlelab.msrawjava.io.thermo.rpc.RunSummary;
 import org.searlelab.msrawjava.io.thermo.rpc.ScanMetadataReply;
 import org.searlelab.msrawjava.io.thermo.rpc.Spectrum;
 import org.searlelab.msrawjava.io.thermo.rpc.SpectrumSummary;
+import org.searlelab.msrawjava.io.thermo.rpc.StripesRequest;
 import org.searlelab.msrawjava.io.thermo.rpc.StructureReply;
 import org.searlelab.msrawjava.io.thermo.rpc.ThermoRawServiceGrpc;
 import org.searlelab.msrawjava.io.thermo.rpc.TicReply;
@@ -55,11 +71,18 @@ import io.grpc.Attributes;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
+import io.grpc.Context;
+import io.grpc.Contexts;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
+import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.stub.ServerCallStreamObserver;
+import io.grpc.stub.StreamObserver;
 class ThermoRawFileStubTest {
 
 	@TempDir
@@ -403,6 +426,155 @@ class ThermoRawFileStubTest {
 		assertEquals(202.0, (double)summaryTarget.invoke(null, summary), 1e-6);
 	}
 
+	@ParameterizedTest
+	@CsvSource({"GetPrecursors,false", "GetPrecursors,true", "GetStripes,false", "GetStripes,true"})
+	void loopbackStreamIdleTimeoutReportsFirstOrSubsequentResponse(String operation, boolean partial) throws Exception {
+		InetAddress loopback=InetAddress.getLoopbackAddress();
+		CountDownLatch cancelled=new CountDownLatch(1);
+		Server server=NettyServerBuilder.forAddress(new InetSocketAddress(loopback, 0))
+				.addService(new ThermoRawServiceGrpc.ThermoRawServiceImplBase() {
+					@Override
+					public void getPrecursors(PrecursorsRequest request, StreamObserver<Spectrum> observer) {
+						stall(observer);
+					}
+
+					@Override
+					public void getStripes(StripesRequest request, StreamObserver<Spectrum> observer) {
+						stall(observer);
+					}
+
+					@Override
+					public void close(CloseRequest request, StreamObserver<CloseReply> observer) {
+						observer.onNext(CloseReply.newBuilder().setOk(true).build());
+						observer.onCompleted();
+					}
+
+					private void stall(StreamObserver<Spectrum> observer) {
+						((ServerCallStreamObserver<Spectrum>)observer).setOnCancelHandler(cancelled::countDown);
+						if (partial) observer.onNext(spectrum(1));
+					}
+				}).build().start();
+		ExecutorService executor=newStreamTestExecutor();
+		ManagedChannel channel=null;
+		try {
+			channel=NettyChannelBuilder.forAddress(loopback.getHostAddress(), server.getPort()).usePlaintext().build();
+			try (ThermoRawFile raw=openSpectrumReader(channel)) {
+				ThermoRawSpectrumReader reader=new ThermoRawSpectrumReader(raw, Duration.ofSeconds(1));
+				Future<?> result=executor.submit(() -> readSpectra(reader, operation));
+				Throwable failure=assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS)).getCause();
+				assertTrue(failure instanceof IOException, failure.toString());
+				String message=failure.getMessage();
+				assertTrue(message.contains(operation), message);
+				assertTrue(message.contains("file.raw"), message);
+				String bounds=operation.equals("GetStripes")?"RT=all m/z=400.0 to 401.0":"RT=all timed out";
+				assertTrue(message.contains(bounds), message);
+				assertTrue(message.matches(".*timed out after [0-9]+ ms waiting for a response"), message);
+				assertTrue(failure.getCause() instanceof StatusRuntimeException);
+				assertEquals(Status.Code.CANCELLED, ((StatusRuntimeException)failure.getCause()).getStatus().getCode());
+				assertTrue(cancelled.await(5, TimeUnit.SECONDS), "The server must observe cancellation of the stalled RPC");
+			}
+		} finally {
+			executor.shutdownNow();
+			if (channel!=null) channel.shutdownNow();
+			server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+		}
+	}
+
+	@Test
+	void healthyStreamSurvivesSeveralWaitsAndAnotherStreamsTimeout() throws Exception {
+		FakeManagedChannel channel=new FakeManagedChannel(false);
+		ControlledSpectrumCall<Void, Spectrum> stalled=new ControlledSpectrumCall<>();
+		ControlledSpectrumCall<Void, Spectrum> healthy=new ControlledSpectrumCall<>();
+		channel.delegate.streamCalls.add(stalled);
+		channel.delegate.streamCalls.add(healthy);
+		ExecutorService executor=newStreamTestExecutor();
+		try (ThermoRawFile raw=openSpectrumReader(channel)) {
+			ThermoRawSpectrumReader shortWait=new ThermoRawSpectrumReader(raw, Duration.ofMillis(300));
+			ThermoRawSpectrumReader longWait=new ThermoRawSpectrumReader(raw, Duration.ofMillis(750));
+			Future<?> timedOut=executor.submit(() -> readSpectra(shortWait, "GetStripes"));
+			stalled.awaitDemand();
+			Future<List<?>> result=executor.submit(() -> readSpectra(longWait, "GetStripes"));
+			for (int i=1; i<=9; i++) {
+				healthy.awaitDemand();
+				TimeUnit.MILLISECONDS.sleep(100);
+				healthy.send(spectrum(i));
+			}
+			healthy.awaitDemand();
+			healthy.finish(Status.OK);
+			assertEquals(9, result.get(5, TimeUnit.SECONDS).size());
+			assertEquals(Status.Code.OK, healthy.terminalStatus.getCode());
+			assertTrue(assertThrows(ExecutionException.class, () -> timedOut.get(5, TimeUnit.SECONDS)).getCause() instanceof IOException);
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@ParameterizedTest
+	@CsvSource({"true", "false"})
+	void interruptAndReaderCloseRetainTransportCancellation(boolean interrupt) throws Exception {
+		FakeManagedChannel channel=new FakeManagedChannel(true);
+		ControlledSpectrumCall<Void, Spectrum> stream=new ControlledSpectrumCall<>();
+		channel.delegate.streamCalls.add(stream);
+		channel.streamToClose=stream;
+		ThermoRawFile raw=openSpectrumReader(channel);
+		ThermoRawSpectrumReader reader=new ThermoRawSpectrumReader(raw, Duration.ofSeconds(30));
+		AtomicReference<Throwable> failure=new AtomicReference<>();
+		AtomicBoolean interrupted=new AtomicBoolean();
+		Thread worker=new Thread(() -> {
+			try {
+				readSpectra(reader, "GetPrecursors");
+			} catch (Throwable t) {
+				failure.set(t);
+			} finally {
+				interrupted.set(Thread.currentThread().isInterrupted());
+			}
+		});
+		worker.setDaemon(true);
+		try {
+			worker.start();
+			stream.awaitDemand();
+			if (interrupt) {
+				worker.interrupt();
+			} else {
+				raw.close();
+			}
+			worker.join(TimeUnit.SECONDS.toMillis(5));
+			assertFalse(worker.isAlive());
+			assertTrue(failure.get() instanceof StatusRuntimeException, String.valueOf(failure.get()));
+			assertEquals(Status.Code.CANCELLED, ((StatusRuntimeException)failure.get()).getStatus().getCode());
+			assertEquals(interrupt, interrupted.get());
+		} finally {
+			worker.interrupt();
+			raw.close();
+		}
+	}
+
+	private ThermoRawFile openSpectrumReader(ManagedChannel channel) throws Exception {
+		ThermoRawFile raw=new ThermoRawFile();
+		setField(raw, "rawPath", tmp.resolve("file.raw"));
+		setField(raw, "sessionId", "session-1");
+		setField(raw, "channel", channel);
+		setField(raw, "stub", newBlockingStub(channel));
+		return raw;
+	}
+
+	private static ExecutorService newStreamTestExecutor() {
+		return Executors.newCachedThreadPool(runnable -> {
+			Thread thread=new Thread(runnable);
+			thread.setDaemon(true);
+			return thread;
+		});
+	}
+
+	private static List<?> readSpectra(ThermoRawSpectrumReader reader, String operation) throws IOException {
+		if (operation.equals("GetPrecursors")) return reader.getPrecursors(-Float.MAX_VALUE, Float.MAX_VALUE);
+		return reader.getStripes(new Range(400.0, 401.0), -Float.MAX_VALUE, Float.MAX_VALUE, false);
+	}
+
+	private static Spectrum spectrum(int scan) {
+		return Spectrum.newBuilder().setScanNumber(scan).setRtSeconds(scan).setIsoLower(400.0).setIsoUpper(401.0).build();
+	}
+
 	private static ThermoRawServiceGrpc.ThermoRawServiceBlockingStub newBlockingStub(Channel channel) throws Exception {
 		Constructor<ThermoRawServiceGrpc.ThermoRawServiceBlockingStub> ctor=ThermoRawServiceGrpc.ThermoRawServiceBlockingStub.class
 				.getDeclaredConstructor(Channel.class, CallOptions.class);
@@ -435,6 +607,7 @@ class ThermoRawFileStubTest {
 		private boolean awaitCalled;
 		boolean shutdownCalled;
 		boolean shutdownNowCalled;
+		private ControlledSpectrumCall<?, ?> streamToClose;
 
 		private FakeManagedChannel(boolean firstAwaitReturnsFalse) {
 			this.firstAwaitReturnsFalse=firstAwaitReturnsFalse;
@@ -467,6 +640,7 @@ class ThermoRawFileStubTest {
 			shutdownNow=true;
 			shutdownNowCalled=true;
 			shutdownCalled=true;
+			if (streamToClose!=null) streamToClose.finish(Status.CANCELLED.withDescription("Reader closed"));
 			return this;
 		}
 
@@ -500,10 +674,15 @@ class ThermoRawFileStubTest {
 		private Status openStatus=Status.OK;
 		private Status closeStatus=Status.OK;
 		private boolean includeAnalyzers=true;
+		private final BlockingQueue<ControlledSpectrumCall<?, ?>> streamCalls=new LinkedBlockingQueue<>();
 
 		@Override
 		public <ReqT, RespT> ClientCall<ReqT, RespT> newCall(MethodDescriptor<ReqT, RespT> method, CallOptions callOptions) {
 			String name=method.getFullMethodName();
+			if (name.endsWith("/GetPrecursors")||name.endsWith("/GetStripes")) {
+				ControlledSpectrumCall<?, ?> stream=streamCalls.poll();
+				if (stream!=null) return (ClientCall<ReqT, RespT>)stream;
+			}
 			if (name.endsWith("/Open")) {
 				if (!openStatus.isOk()) return FakeClientCall.failed(openStatus);
 				OpenReply reply=OpenReply.newBuilder().setSessionId("session-1").build();
@@ -578,6 +757,55 @@ class ThermoRawFileStubTest {
 		@Override
 		public String authority() {
 			return "fake";
+		}
+	}
+
+	private static final class ControlledSpectrumCall<ReqT, RespT> extends ClientCall<ReqT, RespT> {
+		private final BlockingQueue<Integer> demand=new LinkedBlockingQueue<>();
+		private final Context.CancellationListener cancellation=context -> finish(Contexts.statusFromCancelled(context));
+		private Listener<RespT> listener;
+		private Context context;
+		private volatile Status terminalStatus;
+
+		@Override
+		public void start(Listener<RespT> listener, Metadata headers) {
+			this.listener=listener;
+			context=Context.current();
+			context.addListener(cancellation, Runnable::run);
+		}
+
+		@Override
+		public void request(int count) {
+			demand.add(count);
+		}
+
+		private void awaitDemand() throws InterruptedException {
+			assertNotNull(demand.poll(5, TimeUnit.SECONDS), "Expected the stream to request a response");
+		}
+
+		private synchronized void send(RespT response) {
+			assertNull(terminalStatus);
+			listener.onMessage(response);
+		}
+
+		private synchronized void finish(Status status) {
+			if (terminalStatus!=null) return;
+			terminalStatus=status;
+			context.removeListener(cancellation);
+			listener.onClose(status, new Metadata());
+		}
+
+		@Override
+		public void cancel(String message, Throwable cause) {
+			finish(Status.CANCELLED.withDescription(message).withCause(cause));
+		}
+
+		@Override
+		public void halfClose() {
+		}
+
+		@Override
+		public void sendMessage(ReqT message) {
 		}
 	}
 

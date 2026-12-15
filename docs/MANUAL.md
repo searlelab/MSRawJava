@@ -938,6 +938,12 @@ MSForest starts the Thermo reader server automatically. If the server exits betw
 - Try a local file path instead of a network-mounted path.
 - Confirm that security software is not blocking the bundled local server executable.
 
+### Thermo Spectrum Stream Timeouts
+
+Thermo precursor and fragment spectrum reads time out after five minutes waiting for a response. Each wait starts when the client requests the next response, including at the start and end of the stream. Set `-Dmsrawjava.thermo.streamIdleTimeoutSec=SECONDS` to a positive integer to change the limit. Set `-Dmsrawjava.thermo.streamPerf=true` to log the longest wait for each successful stream.
+
+After a timeout, close that reader and open a fresh one. The server may still be working on the cancelled request.
+
 ### Slow Directory Scans
 
 Directory scanning is fastest on local disks. Network drives, large Bruker `.d` directories, and directories with many files can take longer because MSForest reads gradient length, TIC, and sparkline data in the background.
